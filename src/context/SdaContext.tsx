@@ -194,7 +194,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     orderId: string,
     razorpayPaymentId?: string
   ): Order | null => {
-    const order = orders.find((o) => o.id === orderId);
+    const latestOrders = sdaService.getOrders();
+    const order = latestOrders.find((o) => o.id === orderId);
     if (!order) return null;
 
     const paidOrder: Order = {
@@ -205,12 +206,13 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         (order.finalAmountInr > 0 ? `pay_${Date.now().toString().slice(-8)}` : undefined),
     };
 
-    const nextOrders = orders.map((o) => (o.id === orderId ? paidOrder : o));
+    const nextOrders = latestOrders.map((o) => (o.id === orderId ? paidOrder : o));
     setOrders(nextOrders);
     sdaService.saveOrders(nextOrders);
 
     // Promote contact to customer
-    const nextContacts = contacts.map((c) =>
+    const latestContacts = sdaService.getContacts();
+    const nextContacts = latestContacts.map((c) =>
       c.id === order.contactId ? { ...c, status: 'customer' as const } : c
     );
     setContacts(nextContacts);
@@ -220,7 +222,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     const offer = offers.find((o) => o.id === order.offerId);
     if (offer) {
       const courseIds = sdaService.resolveOfferCourseIds(offer, memberships);
-      let nextEnt = [...entitlements];
+      let nextEnt = [...sdaService.getEntitlements()];
       for (const cid of courseIds) {
         const existingIdx = nextEnt.findIndex(
           (e) => e.userId === order.userId && e.courseId === cid

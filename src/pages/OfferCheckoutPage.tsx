@@ -62,6 +62,20 @@ export function OfferCheckoutPage() {
     return () => window.clearInterval(id);
   }, [timer]);
 
+  useEffect(() => {
+    if (!offer) return;
+    setSelectedPlanId(
+      offer.paymentPlans.find((p) => p.isDefault)?.id ?? offer.paymentPlans[0]?.id ?? ''
+    );
+    setStep(1);
+    setAppliedCoupon('');
+    setCouponInput('');
+    setCouponMsg(null);
+    setActiveOrder(null);
+    setRazorpayOpen(false);
+    setModalNotice('');
+  }, [page?.id]);
+
   if (!page || !offer) {
     return (
       <div className="min-h-screen bg-[#f5f5f7]">
