@@ -32,7 +32,7 @@ export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
           )}
         </div>
 
-        <nav className="flex items-center gap-2 sm:gap-4 text-xs font-medium">
+        <nav className="flex items-center gap-1 sm:gap-3 text-xs font-medium">
           <Link
             to="/"
             className={`rounded-full px-3 py-1.5 transition ${
@@ -44,6 +44,36 @@ export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
             Dashboard
           </Link>
           <Link
+            to="/community"
+            className={`hidden rounded-full px-3 py-1.5 transition md:inline-block ${
+              location.pathname === '/community'
+                ? 'bg-[#f5f5f7] font-semibold text-[#1d1d1f]'
+                : 'text-[#6e6e73] hover:text-[#1d1d1f]'
+            }`}
+          >
+            Community
+          </Link>
+          <Link
+            to="/affiliates"
+            className={`hidden rounded-full px-3 py-1.5 transition md:inline-block ${
+              location.pathname === '/affiliates'
+                ? 'bg-[#f5f5f7] font-semibold text-[#1d1d1f]'
+                : 'text-[#6e6e73] hover:text-[#1d1d1f]'
+            }`}
+          >
+            Affiliates
+          </Link>
+          <Link
+            to="/leaderboard"
+            className={`hidden rounded-full px-3 py-1.5 transition lg:inline-block ${
+              location.pathname === '/leaderboard'
+                ? 'bg-[#f5f5f7] font-semibold text-[#1d1d1f]'
+                : 'text-[#6e6e73] hover:text-[#1d1d1f]'
+            }`}
+          >
+            Leaderboard
+          </Link>
+          <Link
             to="/c/alliance-gold"
             className={`rounded-full px-3 py-1.5 transition ${
               location.pathname.startsWith('/c/')
@@ -51,7 +81,7 @@ export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
                 : 'text-[#6e6e73] hover:text-[#1d1d1f]'
             }`}
           >
-            Gold Checkout
+            Checkout
           </Link>
           <Link
             to="/admin"

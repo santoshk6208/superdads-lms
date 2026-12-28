@@ -1,13 +1,19 @@
 import {
   ArrowRight,
+  Award,
   BookOpen,
   CheckCircle2,
   Circle,
+  Clock,
   Compass,
   Lock,
+  MessageSquare,
+  Send,
+  Share2,
+  Trophy,
   User as UserIcon,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ProtectedVimeoPlayer } from '../components/ProtectedVimeoPlayer';
 import { SdaHeader } from '../components/SdaHeader';
@@ -22,6 +28,9 @@ export function CirclePlayerPage() {
     getCourseProgress,
     progress,
     toggleLessonComplete,
+    assignments,
+    submitAssignment,
+    certificates,
   } = useSda();
 
   const course = courses.find((c) => c.slug === slug) ?? courses[0];
@@ -35,6 +44,7 @@ export function CirclePlayerPage() {
   const [selectedLessonId, setSelectedLessonId] = useState<string>(
     () => allLessons[0]?.id ?? ''
   );
+  const [assignmentText, setAssignmentText] = useState('');
 
   const activeLesson = allLessons.find((l) => l.id === selectedLessonId) ?? allLessons[0];
 
@@ -42,11 +52,14 @@ export function CirclePlayerPage() {
     return null;
   }
 
-  const canWatch = unlocked || activeLesson.isPreview;
+  const isDripLocked = Boolean(activeLesson.dripDay && activeLesson.dripDay > 0);
+  const canWatch = (unlocked || activeLesson.isPreview) && !isDripLocked;
   const currentIdx = allLessons.findIndex((l) => l.id === activeLesson.id);
   const nextLesson = currentIdx >= 0 ? allLessons[currentIdx + 1] : undefined;
   const isCompleted = Boolean(progress[activeLesson.id]?.completed);
   const courseProg = getCourseProgress(course.id);
+  const existingAssignment = assignments[activeLesson.id];
+  const courseCert = certificates.find((c) => c.courseId === course.id);
 
   const handleMarkCompleteAndNext = () => {
     if (!isCompleted) {
@@ -55,6 +68,13 @@ export function CirclePlayerPage() {
     if (nextLesson) {
       setSelectedLessonId(nextLesson.id);
     }
+  };
+
+  const handleAssignmentSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!assignmentText.trim()) return;
+    submitAssignment(activeLesson.id, assignmentText);
+    setAssignmentText('');
   };
 
   return (
@@ -100,6 +120,27 @@ export function CirclePlayerPage() {
               <span># Resources (Flipbooks)</span>
             </Link>
             <Link
+              to="/community"
+              className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span># Community &amp; Events</span>
+            </Link>
+            <Link
+              to="/affiliates"
+              className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span># Family Mirror</span>
+            </Link>
+            <Link
+              to="/leaderboard"
+              className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]"
+            >
+              <Trophy className="h-3.5 w-3.5" />
+              <span># Leaderboard</span>
+            </Link>
+            <Link
               to="/account"
               className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]"
             >
@@ -110,12 +151,26 @@ export function CirclePlayerPage() {
 
           <div className="mt-8 rounded-2xl bg-[#f5f5f7] p-3">
             <p className="text-xs font-semibold text-[#1d1d1f]">{user.fullName}</p>
-            <p className="text-[11px] text-[#6e6e73]">Member · {user.email}</p>
+            <p className="text-[11px] text-[#6e6e73]">{user.points} pts · {user.streakDays}d streak</p>
           </div>
         </aside>
 
         {/* Center: Protected Vimeo Player + Lesson Controls */}
         <section className="space-y-5">
+          {courseCert && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950">
+              <div className="flex items-center gap-2.5">
+                <Award className="h-5 w-5 text-emerald-700" />
+                <div>
+                  <p className="font-semibold">Certificate Earned: {courseCert.courseTitle}</p>
+                  <p className="font-mono text-[11px] text-emerald-800">
+                    ID: {courseCert.certificateCode} · Issued to {courseCert.recipientName}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {canWatch ? (
             <ProtectedVimeoPlayer
               vimeoVideoId={activeLesson.vimeoVideoId}
@@ -125,6 +180,17 @@ export function CirclePlayerPage() {
               durationSeconds={activeLesson.durationSeconds}
               onEnded={handleMarkCompleteAndNext}
             />
+          ) : isDripLocked ? (
+            <div className="flex aspect-video flex-col items-center justify-center rounded-[22px] border border-[#e5e5ea] bg-white p-8 text-center">
+              <Clock className="h-8 w-8 text-amber-600" />
+              <h2 className="mt-3 text-xl font-semibold text-[#1d1d1f]">
+                Drip Schedule: Unlocks on Day {activeLesson.dripDay}
+              </h2>
+              <p className="mt-1.5 max-w-md text-xs text-[#6e6e73]">
+                This mission unlocks automatically on Day {activeLesson.dripDay} of your cohort so
+                you can practice each ritual without overwhelm.
+              </p>
+            </div>
           ) : (
             <div className="flex aspect-video flex-col items-center justify-center rounded-[22px] border border-[#e5e5ea] bg-white p-8 text-center">
               <Lock className="h-8 w-8 text-blue-600" />
@@ -155,7 +221,7 @@ export function CirclePlayerPage() {
               </p>
             </div>
 
-            {unlocked && (
+            {unlocked && !isDripLocked && (
               <button
                 type="button"
                 onClick={handleMarkCompleteAndNext}
@@ -185,6 +251,40 @@ export function CirclePlayerPage() {
               ))}
             </ul>
           </div>
+
+          {/* Phase 2: Lesson Assignment Box */}
+          {unlocked && activeLesson.assignmentPrompt && (
+            <div className="rounded-[22px] border border-[#e5e5ea] bg-white p-6">
+              <h2 className="text-sm font-semibold text-[#1d1d1f]">
+                Mission Assignment (+75 pts)
+              </h2>
+              <p className="mt-1 text-xs text-[#6e6e73]">{activeLesson.assignmentPrompt}</p>
+              {existingAssignment ? (
+                <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900">
+                  <p className="font-semibold">Submitted ({existingAssignment.status})</p>
+                  <p className="mt-1">{existingAssignment.responseText}</p>
+                </div>
+              ) : (
+                <form onSubmit={handleAssignmentSubmit} className="mt-4 space-y-3">
+                  <textarea
+                    required
+                    rows={2}
+                    placeholder="Write your reflection or action plan..."
+                    value={assignmentText}
+                    onChange={(e) => setAssignmentText(e.target.value)}
+                    className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs outline-none focus:border-blue-600"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#1d1d1f] px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>Submit Assignment</span>
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
         </section>
 
         {/* Right Sidebar: Curriculum */}
@@ -212,7 +312,8 @@ export function CirclePlayerPage() {
                   {mod.lessons.map((lesson) => {
                     const current = lesson.id === activeLesson.id;
                     const done = Boolean(progress[lesson.id]?.completed);
-                    const locked = !unlocked && !lesson.isPreview;
+                    const dripLocked = Boolean(lesson.dripDay && lesson.dripDay > 0);
+                    const locked = (!unlocked && !lesson.isPreview) || dripLocked;
 
                     return (
                       <button
@@ -226,7 +327,9 @@ export function CirclePlayerPage() {
                         }`}
                       >
                         <div className="flex items-center gap-2.5 truncate">
-                          {locked ? (
+                          {dripLocked ? (
+                            <Clock className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          ) : locked ? (
                             <Lock className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
                           ) : done ? (
                             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
@@ -236,7 +339,7 @@ export function CirclePlayerPage() {
                           <span className="truncate">{lesson.title}</span>
                         </div>
                         <span className="shrink-0 text-[11px] text-[#6e6e73]">
-                          {Math.round(lesson.durationSeconds / 60)}m
+                          {dripLocked ? `Day ${lesson.dripDay}` : `${Math.round(lesson.durationSeconds / 60)}m`}
                         </span>
                       </button>
                     );

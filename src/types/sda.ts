@@ -9,6 +9,8 @@ export interface UserProfile {
   phone: string;
   role: UserRole;
   streakDays: number;
+  points: number;
+  unsubscribedFromMarketing?: boolean;
 }
 
 export interface Contact {
@@ -17,6 +19,7 @@ export interface Contact {
   email: string;
   phone: string;
   sourceCheckoutSlug: string;
+  referredByCode?: string;
   status: 'lead' | 'customer';
   createdAt: string;
 }
@@ -31,6 +34,8 @@ export interface Lesson {
   durationSeconds: number;
   position: number;
   isPreview: boolean;
+  dripDay?: number; // 0 or undefined = immediate; >0 = unlocks on Day X
+  assignmentPrompt?: string;
   keyTakeaways: string[];
 }
 
@@ -83,7 +88,7 @@ export interface OfferPaymentPlan {
   offerId: string;
   label: string;
   planType: PaymentPlanType;
-  amountInr: number; // Whole INR for display; paise in DB
+  amountInr: number;
   installmentCount: number;
   razorpayPlanId?: string;
   isDefault?: boolean;
@@ -106,7 +111,7 @@ export interface Coupon {
   code: string;
   discountType: 'percent' | 'flat_inr';
   discountValue: number;
-  offerId?: string; // undefined = valid on all offers
+  offerId?: string;
   maxUses?: number;
   usedCount: number;
   expiresAt?: string;
@@ -143,6 +148,7 @@ export interface Order {
   paymentPlanId: string;
   checkoutPageId?: string;
   couponCode?: string;
+  referredByCode?: string;
   baseAmountInr: number;
   discountInr: number;
   finalAmountInr: number;
@@ -169,4 +175,119 @@ export interface LessonProgress {
   lessonId: string;
   completed: boolean;
   watchedSeconds: number;
+}
+
+// --- Phase 2: Family Mirror Affiliates ---
+export interface AffiliateProfile {
+  userId: string;
+  referralCode: string;
+  tier1RatePct: number;
+  tier2RatePct: number;
+  parentReferralCode?: string;
+  upiOrBank: string;
+}
+
+export interface CommissionEntry {
+  id: string;
+  affiliateCode: string;
+  orderId: string;
+  receiptId: string;
+  buyerName: string;
+  tier: 1 | 2;
+  amountInr: number;
+  status: 'pending' | 'approved' | 'paid' | 'clawed_back';
+  createdAt: string;
+}
+
+export interface PayoutRequest {
+  id: string;
+  affiliateCode: string;
+  amountInr: number;
+  upiOrBank: string;
+  status: 'requested' | 'processed';
+  createdAt: string;
+}
+
+// --- Phase 2: Community Spaces, Events, Assignments & Certificates ---
+export interface CommunityComment {
+  id: string;
+  authorName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface CommunityPost {
+  id: string;
+  spaceSlug: 'general' | 'wins' | 'accountability';
+  authorName: string;
+  authorInitials: string;
+  title: string;
+  body: string;
+  likes: number;
+  likedByMe?: boolean;
+  comments: CommunityComment[];
+  createdAt: string;
+}
+
+export interface LiveEvent {
+  id: string;
+  title: string;
+  hostName: string;
+  dateLabel: string;
+  timeLabel: string;
+  meetingUrl: string;
+  description: string;
+  rsvpCount: number;
+  rsvpedByMe?: boolean;
+}
+
+export interface AssignmentSubmission {
+  lessonId: string;
+  responseText: string;
+  submittedAt: string;
+  status: 'submitted' | 'reviewed';
+}
+
+export interface Certificate {
+  id: string;
+  courseId: string;
+  courseTitle: string;
+  recipientName: string;
+  certificateCode: string;
+  issuedAt: string;
+}
+
+// --- Phase 3: Gamification & Automation ---
+export interface Badge {
+  id: string;
+  name: string;
+  description: string;
+  earned: boolean;
+}
+
+export interface LeaderboardEntry {
+  id: string;
+  name: string;
+  initials: string;
+  points: number;
+  streakDays: number;
+  isMe?: boolean;
+}
+
+export interface AutomationRule {
+  id: string;
+  name: string;
+  channel: 'whatsapp' | 'email';
+  triggerEvent: string;
+  templatePreview: string;
+  isActive: boolean;
+}
+
+export interface Broadcast {
+  id: string;
+  title: string;
+  channel: 'whatsapp' | 'email';
+  audience: 'All Members' | 'Leads Only' | 'Gold Tier';
+  message: string;
+  sentAt: string;
 }

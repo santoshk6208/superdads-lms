@@ -11,7 +11,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { SdaHeader } from '../components/SdaHeader';
 import { useSda } from '../context/SdaContext';
 import { sdaService } from '../services/sdaService';
@@ -19,6 +19,7 @@ import type { Order } from '../types/sda';
 
 export function OfferCheckoutPage() {
   const { slug } = useParams<{ slug: string }>();
+  const [searchParams] = useSearchParams();
   const {
     user,
     courses,
@@ -45,6 +46,7 @@ export function OfferCheckoutPage() {
   const [fullName, setFullName] = useState(user.fullName);
   const [email, setEmail] = useState(user.email);
   const [phone, setPhone] = useState(user.phone);
+  const [referredByCode] = useState(() => searchParams.get('ref')?.toUpperCase() ?? '');
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
   const [couponMsg, setCouponMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -127,6 +129,7 @@ export function OfferCheckoutPage() {
       email,
       phone,
       sourceCheckoutSlug: page.slug,
+      referredByCode: referredByCode || undefined,
     });
 
     const order = createPendingOrder({
@@ -135,6 +138,7 @@ export function OfferCheckoutPage() {
       paymentPlanId: selectedPlan.id,
       checkoutPageId: page.id,
       couponCode: appliedCoupon || undefined,
+      referredByCode: referredByCode || undefined,
     });
     setActiveOrder(order);
 

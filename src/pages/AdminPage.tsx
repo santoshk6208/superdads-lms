@@ -11,12 +11,20 @@ export function AdminPage() {
     checkoutPages,
     contacts,
     orders,
+    automations,
+    broadcasts,
     refundOrderAndRevoke,
     addOffer,
     addCheckoutPage,
+    toggleAutomation,
+    sendBroadcast,
   } = useSda();
 
-  const [tab, setTab] = useState<'orders' | 'leads' | 'offers' | 'pages'>('orders');
+  const [tab, setTab] = useState<'orders' | 'leads' | 'offers' | 'pages' | 'automation'>('orders');
+  const [bcTitle, setBcTitle] = useState('');
+  const [bcChannel, setBcChannel] = useState<'whatsapp' | 'email'>('whatsapp');
+  const [bcAudience, setBcAudience] = useState<'All Members' | 'Leads Only' | 'Gold Tier'>('All Members');
+  const [bcMessage, setBcMessage] = useState('');
 
   // Quick Offer Builder state
   const [offerName, setOfferName] = useState('');
@@ -118,6 +126,7 @@ export function AdminPage() {
               { id: 'leads' as const, label: `Leads (${contacts.length})` },
               { id: 'offers' as const, label: `Offers (${offers.length})` },
               { id: 'pages' as const, label: `Checkout Pages (${checkoutPages.length})` },
+              { id: 'automation' as const, label: `Automation (${automations.length})` },
             ].map((t) => (
               <button
                 key={t.id}
@@ -379,6 +388,130 @@ export function AdminPage() {
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* Automation & Broadcasts */}
+        {tab === 'automation' && (
+          <div className="mt-6 grid gap-6 lg:grid-cols-[1.2fr_1fr]">
+            <section className="rounded-[24px] border border-[#e5e5ea] bg-white p-6">
+              <h2 className="text-sm font-semibold text-[#1d1d1f]">
+                WhatsApp &amp; Email Automation Rules
+              </h2>
+              <div className="mt-4 space-y-3">
+                {automations.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="rounded-2xl border border-[#e5e5ea] p-4 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[10px] font-semibold uppercase text-blue-700">
+                          {rule.channel}
+                        </span>
+                        <p className="mt-1.5 font-semibold text-[#1d1d1f]">{rule.name}</p>
+                        <p className="text-[11px] text-[#6e6e73]">Trigger: {rule.triggerEvent}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleAutomation(rule.id)}
+                        className={`rounded-full px-3.5 py-1 text-[11px] font-semibold ${
+                          rule.isActive
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-zinc-100 text-zinc-600'
+                        }`}
+                      >
+                        {rule.isActive ? 'Active' : 'Paused'}
+                      </button>
+                    </div>
+                    <p className="mt-2 rounded-xl bg-[#f5f5f7] p-2.5 font-mono text-[11px] text-[#424245]">
+                      {rule.templatePreview}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="space-y-4">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!bcTitle.trim() || !bcMessage.trim()) return;
+                  sendBroadcast({
+                    title: bcTitle.trim(),
+                    channel: bcChannel,
+                    audience: bcAudience,
+                    message: bcMessage.trim(),
+                  });
+                  setBcTitle('');
+                  setBcMessage('');
+                }}
+                className="space-y-3 rounded-[24px] border border-[#e5e5ea] bg-white p-6"
+              >
+                <h2 className="text-sm font-semibold text-[#1d1d1f]">Send Broadcast</h2>
+                <input
+                  type="text"
+                  required
+                  placeholder="Broadcast Title"
+                  value={bcTitle}
+                  onChange={(e) => setBcTitle(e.target.value)}
+                  className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={bcChannel}
+                    onChange={(e) => setBcChannel(e.target.value as 'whatsapp' | 'email')}
+                    className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+                  >
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="email">Email</option>
+                  </select>
+                  <select
+                    value={bcAudience}
+                    onChange={(e) =>
+                      setBcAudience(
+                        e.target.value as 'All Members' | 'Leads Only' | 'Gold Tier'
+                      )
+                    }
+                    className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+                  >
+                    <option value="All Members">All Members</option>
+                    <option value="Leads Only">Leads Only</option>
+                    <option value="Gold Tier">Gold Tier</option>
+                  </select>
+                </div>
+                <textarea
+                  required
+                  rows={3}
+                  placeholder="Message body..."
+                  value={bcMessage}
+                  onChange={(e) => setBcMessage(e.target.value)}
+                  className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="w-full rounded-full bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  Send Broadcast
+                </button>
+              </form>
+
+              <div className="rounded-[24px] border border-[#e5e5ea] bg-white p-5">
+                <h3 className="text-xs font-semibold text-[#1d1d1f]">
+                  Sent Broadcasts ({broadcasts.length})
+                </h3>
+                <div className="mt-3 space-y-2">
+                  {broadcasts.map((b) => (
+                    <div key={b.id} className="rounded-xl bg-[#f5f5f7] p-3 text-xs">
+                      <p className="font-semibold text-[#1d1d1f]">
+                        {b.title} · <span className="uppercase">{b.channel}</span> ({b.audience})
+                      </p>
+                      <p className="mt-1 text-[#6e6e73]">{b.message}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
           </div>
         )}
       </main>

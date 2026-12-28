@@ -1,14 +1,23 @@
 import type {
+  AffiliateProfile,
+  AutomationRule,
+  Badge,
+  Broadcast,
   CheckoutPage,
+  CommissionEntry,
+  CommunityPost,
   Contact,
   CountdownTimer,
   Coupon,
   Course,
   Entitlement,
   FlipbookResource,
+  LeaderboardEntry,
+  LiveEvent,
   Membership,
   Offer,
   Order,
+  PayoutRequest,
   UserProfile,
 } from '../types/sda';
 
@@ -19,6 +28,8 @@ export const DEFAULT_USER: UserProfile = {
   phone: '+919876543210',
   role: 'admin',
   streakDays: 14,
+  points: 650,
+  unsubscribedFromMarketing: false,
 };
 
 export const SEED_COURSES: Course[] = [
@@ -50,6 +61,9 @@ export const SEED_COURSES: Course[] = [
             durationSeconds: 760,
             position: 1,
             isPreview: true,
+            dripDay: 0,
+            assignmentPrompt:
+              'Write your 3 non-negotiable evening family anchors for the next 7 days.',
             keyTakeaways: [
               'Write your 3 non-negotiable family anchors before the week starts.',
               'Separate work-transition rituals from bedtime presence.',
@@ -66,6 +80,7 @@ export const SEED_COURSES: Course[] = [
             durationSeconds: 495,
             position: 2,
             isPreview: false,
+            dripDay: 0,
             keyTakeaways: [
               'Kids mirror nervous system regulation, not lectures.',
               'Audit your evening energy budget for 7 days.',
@@ -89,6 +104,7 @@ export const SEED_COURSES: Course[] = [
             durationSeconds: 390,
             position: 1,
             isPreview: false,
+            dripDay: 0,
             keyTakeaways: [
               'Park the phone outside the living room from 7:30 PM to 8:30 PM.',
               'Use a 5-minute transition reset after closing your laptop.',
@@ -104,6 +120,7 @@ export const SEED_COURSES: Course[] = [
             durationSeconds: 680,
             position: 2,
             isPreview: false,
+            dripDay: 7, // Drip-gated example (Day 7 unlock)
             keyTakeaways: [
               'Lower your vocal volume and tempo by 20% during escalation.',
               'Validate the feeling before correcting the boundary.',
@@ -139,6 +156,8 @@ export const SEED_COURSES: Course[] = [
             durationSeconds: 540,
             position: 1,
             isPreview: true,
+            assignmentPrompt:
+              'Share one question you asked at bedtime tonight and how your child responded.',
             keyTakeaways: [
               'Ask one open curiosity question instead of fixing immediately.',
               'End every night with one specific appreciation.',
@@ -376,6 +395,7 @@ export const SEED_CONTACTS: Contact[] = [
     email: 'vikram.nair@example.com',
     phone: '+919811223344',
     sourceCheckoutSlug: 'alliance-gold',
+    referredByCode: 'SANTOSH',
     status: 'lead',
     createdAt: '2026-12-27T14:20:00.000Z',
   },
@@ -409,5 +429,151 @@ export const SEED_ENTITLEMENTS: Entitlement[] = [
     orderId: 'ord-seed-1',
     status: 'active',
     grantedAt: '2026-12-10T09:32:05.000Z',
+  },
+];
+
+// --- Phase 2 & 3 Seeds ---
+export const SEED_AFFILIATE: AffiliateProfile = {
+  userId: DEFAULT_USER.id,
+  referralCode: 'SANTOSH',
+  tier1RatePct: 20,
+  tier2RatePct: 5,
+  parentReferralCode: 'FOUNDER',
+  upiOrBank: 'santosh@okicici',
+};
+
+export const SEED_COMMISSIONS: CommissionEntry[] = [
+  {
+    id: 'com-1',
+    affiliateCode: 'SANTOSH',
+    orderId: 'ord-ext-1',
+    receiptId: 'SDA-84110',
+    buyerName: 'Karthik Rao',
+    tier: 1,
+    amountInr: 3540,
+    status: 'approved',
+    createdAt: '2026-12-18T11:20:00.000Z',
+  },
+  {
+    id: 'com-2',
+    affiliateCode: 'SANTOSH',
+    orderId: 'ord-ext-2',
+    receiptId: 'SDA-84590',
+    buyerName: 'Nikhil Sharma (Tier 2 Mirror)',
+    tier: 2,
+    amountInr: 885,
+    status: 'approved',
+    createdAt: '2026-12-22T15:05:00.000Z',
+  },
+];
+
+export const SEED_PAYOUTS: PayoutRequest[] = [];
+
+export const SEED_POSTS: CommunityPost[] = [
+  {
+    id: 'post-1',
+    spaceSlug: 'wins',
+    authorName: 'Karthik Rao',
+    authorInitials: 'KR',
+    title: '7 days of phone-free dinners completed!',
+    body: 'Docked my phone in the hallway at 7:30 PM all week. My 6-year-old noticed on Day 3 and started asking for our 5-minute bedtime debrief.',
+    likes: 18,
+    comments: [
+      {
+        id: 'cmt-1',
+        authorName: 'Santosh',
+        body: 'Huge win, Karthik! Day 3 is right when kids start trusting the new pattern.',
+        createdAt: '2026-12-27T18:00:00.000Z',
+      },
+    ],
+    createdAt: '2026-12-27T16:30:00.000Z',
+  },
+  {
+    id: 'post-2',
+    spaceSlug: 'general',
+    authorName: 'Meera & Santosh',
+    authorInitials: 'MS',
+    title: 'Sunday Live Circle Topic: Grounded Voice Under Pressure',
+    body: 'Drop any real bedtime or sibling-conflict scenarios below so we can workshop them live this Sunday at 8:00 PM IST.',
+    likes: 24,
+    comments: [],
+    createdAt: '2026-12-26T10:00:00.000Z',
+  },
+];
+
+export const SEED_EVENTS: LiveEvent[] = [
+  {
+    id: 'evt-1',
+    title: 'Weekly Alliance Mastermind with Santosh',
+    hostName: 'Santosh',
+    dateLabel: 'Sunday, Jan 3',
+    timeLabel: '8:00 PM – 9:15 PM IST',
+    meetingUrl: 'https://zoom.us/j/99011223344',
+    description: 'Live hot-seat coaching, emotional regulation drills, and Q&A.',
+    rsvpCount: 22,
+    rsvpedByMe: true,
+  },
+  {
+    id: 'evt-2',
+    title: 'Family Cashflow Workshop: 3-Bucket Setup',
+    hostName: 'Santosh',
+    dateLabel: 'Wednesday, Jan 6',
+    timeLabel: '8:30 PM – 9:30 PM IST',
+    meetingUrl: 'https://zoom.us/j/99055667788',
+    description: 'Walk through the automated family budgeting sheet together.',
+    rsvpCount: 15,
+    rsvpedByMe: false,
+  },
+];
+
+export const SEED_BADGES: Badge[] = [
+  { id: 'b-1', name: '14-Day Streak', description: 'Showed up 14 days in a row', earned: true },
+  { id: 'b-2', name: 'First Mission', description: 'Completed your first video mission', earned: false },
+  { id: 'b-3', name: 'Community Builder', description: 'Shared a win or reflection in Circles', earned: false },
+  { id: 'b-4', name: 'Family Mirror Partner', description: 'Referred a dad into the Alliance', earned: true },
+];
+
+export const SEED_LEADERBOARD: LeaderboardEntry[] = [
+  { id: 'lb-1', name: 'Karthik Rao', initials: 'KR', points: 920, streakDays: 21 },
+  { id: 'lb-2', name: 'Santosh', initials: 'SA', points: 650, streakDays: 14, isMe: true },
+  { id: 'lb-3', name: 'Rohan Verma', initials: 'RV', points: 540, streakDays: 9 },
+  { id: 'lb-4', name: 'Nikhil Sharma', initials: 'NS', points: 410, streakDays: 6 },
+];
+
+export const SEED_AUTOMATIONS: AutomationRule[] = [
+  {
+    id: 'auto-1',
+    name: 'Order Confirmed → Instant Welcome',
+    channel: 'whatsapp',
+    triggerEvent: 'order.paid',
+    templatePreview: 'Welcome {{name}}! Your {{offer_name}} access is live at learn.superdadsalliance.com.',
+    isActive: true,
+  },
+  {
+    id: 'auto-2',
+    name: 'Abandoned Checkout → 30-Min Reminder',
+    channel: 'whatsapp',
+    triggerEvent: 'contact.lead_created (no paid order in 30m)',
+    templatePreview: 'Hey {{name}}, your seat in {{offer_name}} is reserved. Complete checkout here: {{checkout_url}}',
+    isActive: true,
+  },
+  {
+    id: 'auto-3',
+    name: 'Weekly Live Circle → 1-Hour Reminder',
+    channel: 'email',
+    triggerEvent: 'event.starts_in_1h',
+    templatePreview: 'We start in 60 minutes! Join the Weekly Alliance Mastermind: {{zoom_url}}',
+    isActive: true,
+  },
+];
+
+export const SEED_BROADCASTS: Broadcast[] = [
+  {
+    id: 'bc-1',
+    title: 'Winter Cohort Kickoff Reminder',
+    channel: 'whatsapp',
+    audience: 'Gold Tier',
+    message: 'Dads — our Sunday 8 PM Mastermind starts this weekend. Review Mission 1 before joining!',
+    sentAt: '2026-12-26T12:00:00.000Z',
   },
 ];

@@ -1,28 +1,48 @@
 import {
   DEFAULT_USER,
+  SEED_AFFILIATE,
+  SEED_AUTOMATIONS,
+  SEED_BADGES,
+  SEED_BROADCASTS,
   SEED_CHECKOUT_PAGES,
+  SEED_COMMISSIONS,
   SEED_CONTACTS,
   SEED_COUPONS,
   SEED_COURSES,
   SEED_ENTITLEMENTS,
+  SEED_EVENTS,
   SEED_FLIPBOOKS,
+  SEED_LEADERBOARD,
   SEED_MEMBERSHIPS,
   SEED_OFFERS,
   SEED_ORDERS,
+  SEED_PAYOUTS,
+  SEED_POSTS,
   SEED_TIMERS,
 } from '../data/sdaSeed';
 import type {
+  AffiliateProfile,
+  AssignmentSubmission,
+  AutomationRule,
+  Badge,
+  Broadcast,
+  Certificate,
   CheckoutPage,
+  CommissionEntry,
+  CommunityPost,
   Contact,
   CountdownTimer,
   Coupon,
   Course,
   Entitlement,
   FlipbookResource,
+  LeaderboardEntry,
   LessonProgress,
+  LiveEvent,
   Membership,
   Offer,
   Order,
+  PayoutRequest,
   UserProfile,
 } from '../types/sda';
 
@@ -39,6 +59,18 @@ const KEYS = {
   orders: 'sda_orders_v1',
   entitlements: 'sda_entitlements_v1',
   progress: 'sda_progress_v1',
+  // Phase 2 & 3
+  affiliate: 'sda_affiliate_v1',
+  commissions: 'sda_commissions_v1',
+  payouts: 'sda_payouts_v1',
+  posts: 'sda_posts_v1',
+  events: 'sda_events_v1',
+  assignments: 'sda_assignments_v1',
+  certificates: 'sda_certificates_v1',
+  badges: 'sda_badges_v1',
+  leaderboard: 'sda_leaderboard_v1',
+  automations: 'sda_automations_v1',
+  broadcasts: 'sda_broadcasts_v1',
 } as const;
 
 function read<T>(key: string, fallback: T): T {
@@ -92,6 +124,40 @@ export const sdaService = {
 
   getProgress: () => read<Record<string, LessonProgress>>(KEYS.progress, {}),
   saveProgress: (v: Record<string, LessonProgress>) => write(KEYS.progress, v),
+
+  // Phase 2 & 3
+  getAffiliate: () => read<AffiliateProfile>(KEYS.affiliate, SEED_AFFILIATE),
+  saveAffiliate: (v: AffiliateProfile) => write(KEYS.affiliate, v),
+
+  getCommissions: () => read<CommissionEntry[]>(KEYS.commissions, SEED_COMMISSIONS),
+  saveCommissions: (v: CommissionEntry[]) => write(KEYS.commissions, v),
+
+  getPayouts: () => read<PayoutRequest[]>(KEYS.payouts, SEED_PAYOUTS),
+  savePayouts: (v: PayoutRequest[]) => write(KEYS.payouts, v),
+
+  getPosts: () => read<CommunityPost[]>(KEYS.posts, SEED_POSTS),
+  savePosts: (v: CommunityPost[]) => write(KEYS.posts, v),
+
+  getEvents: () => read<LiveEvent[]>(KEYS.events, SEED_EVENTS),
+  saveEvents: (v: LiveEvent[]) => write(KEYS.events, v),
+
+  getAssignments: () => read<Record<string, AssignmentSubmission>>(KEYS.assignments, {}),
+  saveAssignments: (v: Record<string, AssignmentSubmission>) => write(KEYS.assignments, v),
+
+  getCertificates: () => read<Certificate[]>(KEYS.certificates, []),
+  saveCertificates: (v: Certificate[]) => write(KEYS.certificates, v),
+
+  getBadges: () => read<Badge[]>(KEYS.badges, SEED_BADGES),
+  saveBadges: (v: Badge[]) => write(KEYS.badges, v),
+
+  getLeaderboard: () => read<LeaderboardEntry[]>(KEYS.leaderboard, SEED_LEADERBOARD),
+  saveLeaderboard: (v: LeaderboardEntry[]) => write(KEYS.leaderboard, v),
+
+  getAutomations: () => read<AutomationRule[]>(KEYS.automations, SEED_AUTOMATIONS),
+  saveAutomations: (v: AutomationRule[]) => write(KEYS.automations, v),
+
+  getBroadcasts: () => read<Broadcast[]>(KEYS.broadcasts, SEED_BROADCASTS),
+  saveBroadcasts: (v: Broadcast[]) => write(KEYS.broadcasts, v),
 
   resolveOfferCourseIds(offer: Offer, memberships: Membership[]): string[] {
     const set = new Set<string>(offer.courseIds);
