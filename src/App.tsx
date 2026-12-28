@@ -1,32 +1,26 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
-import { Footer } from './components/Footer';
-import { Navbar } from './components/Navbar';
-import { LmsProvider } from './context/LmsContext';
-import { CatalogPage } from './pages/CatalogPage';
-import { CheckoutPage } from './pages/CheckoutPage';
-import { CourseDetailPage } from './pages/CourseDetailPage';
-import { LessonPlayerPage } from './pages/LessonPlayerPage';
-import { MyLearningPage } from './pages/MyLearningPage';
+import { SdaProvider } from './context/SdaContext';
+import { AccountPage } from './pages/AccountPage';
+import { AdminPage } from './pages/AdminPage';
+import { CirclePlayerPage } from './pages/CirclePlayerPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { FlipbookResourcesPage } from './pages/FlipbookResourcesPage';
+import { OfferCheckoutPage } from './pages/OfferCheckoutPage';
 
 export function App() {
   return (
-    <LmsProvider>
+    <SdaProvider>
       <BrowserRouter>
-        <div className="flex min-h-screen flex-col bg-[#faf9f6] text-zinc-900">
-          <Navbar />
-          <div className="flex-1">
-            <Routes>
-              <Route path="/" element={<CatalogPage />} />
-              <Route path="/courses/:slug" element={<CourseDetailPage />} />
-              <Route path="/checkout" element={<CheckoutPage />} />
-              <Route path="/my-learning" element={<MyLearningPage />} />
-              <Route path="/learn/:slug" element={<LessonPlayerPage />} />
-            </Routes>
-          </div>
-          <Footer />
-        </div>
+        <Routes>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/learn/:slug" element={<CirclePlayerPage />} />
+          <Route path="/c/:slug" element={<OfferCheckoutPage />} />
+          <Route path="/resources" element={<FlipbookResourcesPage />} />
+          <Route path="/account" element={<AccountPage />} />
+          <Route path="/admin" element={<AdminPage />} />
+        </Routes>
       </BrowserRouter>
-    </LmsProvider>
+    </SdaProvider>
   );
 }
 

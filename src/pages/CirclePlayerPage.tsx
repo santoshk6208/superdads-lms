@@ -1,0 +1,252 @@
+import {
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  Circle,
+  Compass,
+  Lock,
+  User as UserIcon,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ProtectedVimeoPlayer } from '../components/ProtectedVimeoPlayer';
+import { SdaHeader } from '../components/SdaHeader';
+import { useSda } from '../context/SdaContext';
+
+export function CirclePlayerPage() {
+  const { slug } = useParams<{ slug: string }>();
+  const {
+    user,
+    courses,
+    hasCourseAccess,
+    getCourseProgress,
+    progress,
+    toggleLessonComplete,
+  } = useSda();
+
+  const course = courses.find((c) => c.slug === slug) ?? courses[0];
+  const unlocked = course ? hasCourseAccess(course.id) : false;
+
+  const allLessons = useMemo(
+    () => (course ? course.modules.flatMap((m) => m.lessons) : []),
+    [course]
+  );
+
+  const [selectedLessonId, setSelectedLessonId] = useState<string>(
+    () => allLessons[0]?.id ?? ''
+  );
+
+  const activeLesson = allLessons.find((l) => l.id === selectedLessonId) ?? allLessons[0];
+
+  if (!course || !activeLesson) {
+    return null;
+  }
+
+  const canWatch = unlocked || activeLesson.isPreview;
+  const currentIdx = allLessons.findIndex((l) => l.id === activeLesson.id);
+  const nextLesson = currentIdx >= 0 ? allLessons[currentIdx + 1] : undefined;
+  const isCompleted = Boolean(progress[activeLesson.id]?.completed);
+  const courseProg = getCourseProgress(course.id);
+
+  const handleMarkCompleteAndNext = () => {
+    if (!isCompleted) {
+      toggleLessonComplete(activeLesson.id);
+    }
+    if (nextLesson) {
+      setSelectedLessonId(nextLesson.id);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#f5f5f7]">
+      <SdaHeader sectionLabel={course.title} />
+
+      <div className="mx-auto grid max-w-[1360px] gap-6 px-4 py-6 lg:grid-cols-[230px_1fr_300px] lg:px-6">
+        {/* Left Sidebar: Circle-Style Spaces */}
+        <aside className="rounded-[24px] border border-[#e5e5ea] bg-white p-4 lg:self-start">
+          <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#6e6e73]">
+            Spaces
+          </p>
+          <nav className="mt-2.5 space-y-1 text-xs font-medium">
+            <Link
+              to="/"
+              className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]"
+            >
+              <Compass className="h-3.5 w-3.5" />
+              <span># My Journeys</span>
+            </Link>
+            {courses.map((c) => {
+              const active = c.id === course.id;
+              return (
+                <Link
+                  key={c.id}
+                  to={`/learn/${c.slug}`}
+                  className={`flex items-center justify-between rounded-xl px-2.5 py-2 transition ${
+                    active
+                      ? 'bg-[#f5f5f7] font-semibold text-[#1d1d1f] shadow-2xs'
+                      : 'text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]'
+                  }`}
+                >
+                  <span className="truncate"># {c.title}</span>
+                  {!hasCourseAccess(c.id) && <Lock className="h-3 w-3 shrink-0 text-zinc-400" />}
+                </Link>
+              );
+            })}
+            <Link
+              to={`/resources?course=${course.id}`}
+              className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span># Resources (Flipbooks)</span>
+            </Link>
+            <Link
+              to="/account"
+              className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]"
+            >
+              <UserIcon className="h-3.5 w-3.5" />
+              <span># Account</span>
+            </Link>
+          </nav>
+
+          <div className="mt-8 rounded-2xl bg-[#f5f5f7] p-3">
+            <p className="text-xs font-semibold text-[#1d1d1f]">{user.fullName}</p>
+            <p className="text-[11px] text-[#6e6e73]">Member · {user.email}</p>
+          </div>
+        </aside>
+
+        {/* Center: Protected Vimeo Player + Lesson Controls */}
+        <section className="space-y-5">
+          {canWatch ? (
+            <ProtectedVimeoPlayer
+              vimeoVideoId={activeLesson.vimeoVideoId}
+              title={activeLesson.title}
+              watermarkEmail={user.email}
+              watermarkUserId={user.id}
+              durationSeconds={activeLesson.durationSeconds}
+              onEnded={handleMarkCompleteAndNext}
+            />
+          ) : (
+            <div className="flex aspect-video flex-col items-center justify-center rounded-[22px] border border-[#e5e5ea] bg-white p-8 text-center">
+              <Lock className="h-8 w-8 text-blue-600" />
+              <h2 className="mt-3 text-xl font-semibold text-[#1d1d1f]">
+                Lesson Locked — Offer Required
+              </h2>
+              <p className="mt-1.5 max-w-md text-xs text-[#6e6e73]">
+                Unlock {course.title} through an active Offer to watch all modules and read the
+                flipbook field manuals.
+              </p>
+              <Link
+                to={
+                  course.id === 'course-present-father' ? '/c/free-starter' : '/c/alliance-gold'
+                }
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                <span>Unlock Access</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          )}
+
+          <div className="flex flex-col justify-between gap-4 rounded-[22px] border border-[#e5e5ea] bg-white p-6 sm:flex-row sm:items-center">
+            <div>
+              <h1 className="text-xl font-semibold text-[#1d1d1f]">{activeLesson.title}</h1>
+              <p className="mt-1 text-xs leading-relaxed text-[#6e6e73]">
+                {activeLesson.summary}
+              </p>
+            </div>
+
+            {unlocked && (
+              <button
+                type="button"
+                onClick={handleMarkCompleteAndNext}
+                className="inline-flex shrink-0 items-center gap-2 rounded-full bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-700"
+              >
+                <span>
+                  {isCompleted
+                    ? nextLesson
+                      ? 'Completed · Next →'
+                      : 'Completed'
+                    : nextLesson
+                    ? 'Mark Complete & Next →'
+                    : 'Mark Complete'}
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="rounded-[22px] border border-[#e5e5ea] bg-white p-6">
+            <h2 className="text-sm font-semibold text-[#1d1d1f]">Key Takeaways</h2>
+            <ul className="mt-3 space-y-2">
+              {activeLesson.keyTakeaways.map((point) => (
+                <li key={point} className="flex items-start gap-2.5 text-xs text-[#6e6e73]">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
+                  <span>{point}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        {/* Right Sidebar: Curriculum */}
+        <aside className="rounded-[24px] border border-[#e5e5ea] bg-white p-5 lg:self-start">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[#1d1d1f]">Curriculum</h2>
+            <span className="text-xs text-[#6e6e73]">
+              {courseProg.completed} of {courseProg.total} · {courseProg.percent}%
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#f5f5f7]">
+            <div
+              className="h-full rounded-full bg-indigo-600 transition-all"
+              style={{ width: `${courseProg.percent}%` }}
+            />
+          </div>
+
+          <div className="mt-5 space-y-5">
+            {course.modules.map((mod) => (
+              <div key={mod.id}>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6e6e73]">
+                  {mod.title}
+                </p>
+                <div className="mt-2 space-y-1">
+                  {mod.lessons.map((lesson) => {
+                    const current = lesson.id === activeLesson.id;
+                    const done = Boolean(progress[lesson.id]?.completed);
+                    const locked = !unlocked && !lesson.isPreview;
+
+                    return (
+                      <button
+                        key={lesson.id}
+                        type="button"
+                        onClick={() => setSelectedLessonId(lesson.id)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs transition ${
+                          current
+                            ? 'bg-indigo-50 font-semibold text-indigo-950'
+                            : 'text-[#1d1d1f] hover:bg-[#f5f5f7]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 truncate">
+                          {locked ? (
+                            <Lock className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                          ) : done ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                          ) : (
+                            <Circle className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                          )}
+                          <span className="truncate">{lesson.title}</span>
+                        </div>
+                        <span className="shrink-0 text-[11px] text-[#6e6e73]">
+                          {Math.round(lesson.durationSeconds / 60)}m
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
