@@ -12,14 +12,14 @@ interface ProtectedVimeoPlayerProps {
 }
 
 const GRID_POSITIONS = [
-  'top-4 left-4',
-  'top-4 left-1/2 -translate-x-1/2',
-  'top-4 right-4',
-  'top-1/2 -translate-y-1/2 left-4',
-  'top-1/2 -translate-y-1/2 right-4',
-  'bottom-14 left-4',
+  'top-12 left-5',
+  'top-12 left-1/2 -translate-x-1/2',
+  'top-12 right-5',
+  'top-1/2 -translate-y-1/2 left-5',
+  'top-1/2 -translate-y-1/2 right-5',
+  'bottom-14 left-5',
   'bottom-14 left-1/2 -translate-x-1/2',
-  'bottom-14 right-4',
+  'bottom-14 right-5',
 ];
 
 export function ProtectedVimeoPlayer({
@@ -159,7 +159,7 @@ export function ProtectedVimeoPlayer({
               <p className="mt-3 text-base font-semibold text-white">{title}</p>
             </div>
 
-            <div className="flex items-center gap-3 text-xs text-zinc-300">
+            <div className="flex items-center gap-3 pr-20 text-xs text-zinc-300">
               <span>{formatTime(fallbackSec)}</span>
               <input
                 type="range"
