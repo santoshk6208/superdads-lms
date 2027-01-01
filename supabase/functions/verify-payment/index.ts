@@ -1,8 +1,7 @@
 // Supabase Edge Function (Deno) — POST /functions/v1/verify-payment
 // 1. Verifies Razorpay HMAC-SHA256 signature (order or subscription)
-// 2. Marks order paid & upgrades contact status to customer
-// 3. Grants entitlements idempotently for all offer_items linked to the order's offer
-// 4. Fires CRM Webhook (order.paid), Resend Email, and Wati WhatsApp if enabled
+// 2. Calls transactional, idempotent fulfill_paid_order RPC (order + contact + coupon + grants + outbox)
+// 3. Fires CRM Webhook (order.paid) if enabled and not already fulfilled
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -50,7 +49,7 @@ Deno.serve(async (req) => {
     const { data: integrations } = await supabase
       .from('integration_settings')
       .select('*')
-      .in('id', ['razorpay', 'crm', 'resend', 'wati']);
+      .in('id', ['razorpay', 'crm']);
 
     const rzpInt = integrations?.find((i) => i.id === 'razorpay');
     const secret =
@@ -76,102 +75,77 @@ Deno.serve(async (req) => {
       });
     }
 
-    const { data: order } = await supabase
-      .from('orders')
-      .update({
-        status: 'paid',
-        razorpay_payment_id,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', orderId)
-      .select('*, contacts(*), offers(*)')
-      .single();
+    const { data: fulfillRows, error: fulfillErr } = await supabase.rpc('fulfill_paid_order', {
+      p_order_id: orderId,
+      p_razorpay_payment_id: razorpay_payment_id,
+    });
 
-    if (order?.contact_id) {
-      await supabase
-        .from('contacts')
-        .update({ status: 'customer', updated_at: new Date().toISOString() })
-        .eq('id', order.contact_id);
-    }
+    if (fulfillErr) throw fulfillErr;
+    const result = Array.isArray(fulfillRows) ? fulfillRows[0] : fulfillRows;
 
-    // Grant entitlements idempotently for registered user matching contact email
-    const contactEmail = String(order?.contacts?.email ?? '').toLowerCase().trim();
-    if (contactEmail && order?.offer_id) {
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('email', contactEmail)
-        .maybeSingle();
+    // Fire CRM Webhook only on first fulfillment (idempotent)
+    if (result?.fulfilled && !result?.already_paid) {
+      const crmInt = integrations?.find((i) => i.id === 'crm');
+      const crmWebhookUrl = String(crmInt?.config?.webhook_url ?? '').trim();
+      if (crmInt?.is_enabled && crmWebhookUrl) {
+        const { data: order } = await supabase
+          .from('orders')
+          .select('*, contacts(*), offers(*)')
+          .eq('id', orderId)
+          .maybeSingle();
 
-      if (profile?.id) {
-        const { data: items } = await supabase
-          .from('offer_items')
-          .select('*')
-          .eq('offer_id', order.offer_id);
-
-        for (const item of items ?? []) {
-          if (item.course_id) {
-            await supabase.from('entitlements').upsert(
-              {
-                user_id: profile.id,
-                course_id: item.course_id,
-                offer_id: order.offer_id,
-                order_id: order.id,
-                status: 'active',
-              },
-              { onConflict: 'user_id,course_id' }
-            );
+        const contactEmail = String(order?.contacts?.email ?? '').toLowerCase().trim();
+        if (order) {
+          try {
+            const crmRes = await fetch(crmWebhookUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                event: 'order.paid',
+                source: 'superdads-lms',
+                orderId: order.id,
+                receiptId: order.receipt_id,
+                amountInr: Math.round((order.final_amount_paise ?? 0) / 100),
+                offerId: order.offer_id,
+                offerName: order.offers?.name,
+                razorpayPaymentId: razorpay_payment_id,
+                contact: {
+                  fullName: order.contacts?.full_name,
+                  email: contactEmail,
+                  phone: order.contacts?.phone,
+                },
+                timestamp: new Date().toISOString(),
+              }),
+            });
+            await supabase.from('communication_logs').insert({
+              channel: 'crm_webhook',
+              recipient: contactEmail || orderId,
+              subject_or_template: 'order.paid',
+              offer_id: order.offer_id,
+              status: crmRes.ok ? 'sent' : 'failed',
+            });
+          } catch {
+            await supabase.from('communication_logs').insert({
+              channel: 'crm_webhook',
+              recipient: contactEmail || orderId,
+              subject_or_template: 'order.paid',
+              offer_id: order.offer_id,
+              status: 'failed',
+            });
           }
         }
       }
     }
 
-    // Fire CRM Webhook (order.paid)
-    const crmInt = integrations?.find((i) => i.id === 'crm');
-    const crmWebhookUrl = String(crmInt?.config?.webhook_url ?? '').trim();
-    if (crmInt?.is_enabled && crmWebhookUrl && order) {
-      try {
-        const crmRes = await fetch(crmWebhookUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            event: 'order.paid',
-            source: 'superdads-lms',
-            orderId: order.id,
-            receiptId: order.receipt_id,
-            amountInr: Math.round((order.final_amount_paise ?? 0) / 100),
-            offerId: order.offer_id,
-            offerName: order.offers?.name,
-            razorpayPaymentId: razorpay_payment_id,
-            contact: {
-              fullName: order.contacts?.full_name,
-              email: contactEmail,
-              phone: order.contacts?.phone,
-            },
-            timestamp: new Date().toISOString(),
-          }),
-        });
-        await supabase.from('communication_logs').insert({
-          channel: 'crm_webhook',
-          recipient: contactEmail || orderId,
-          subject_or_template: 'order.paid',
-          offer_id: order.offer_id,
-          status: crmRes.ok ? 'sent' : 'failed',
-        });
-      } catch {
-        await supabase.from('communication_logs').insert({
-          channel: 'crm_webhook',
-          recipient: contactEmail || orderId,
-          subject_or_template: 'order.paid',
-          offer_id: order.offer_id,
-          status: 'failed',
-        });
-      }
-    }
-
-    return new Response(JSON.stringify({ verified: true, orderId }), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return new Response(
+      JSON.stringify({
+        verified: true,
+        orderId,
+        alreadyPaid: Boolean(result?.already_paid),
+        grantedCourses: result?.granted_courses ?? 0,
+      }),
+      { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+    );
   } catch (err) {
     return new Response(JSON.stringify({ error: (err as Error).message }), {
       status: 500,
