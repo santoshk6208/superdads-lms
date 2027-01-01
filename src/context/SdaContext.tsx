@@ -33,7 +33,7 @@ import type {
 } from '../types/sda';
 
 export interface IntegrationSetting {
-  id: 'razorpay' | 'resend' | 'wati' | 'crm' | 'aws_s3';
+  id: 'razorpay' | 'resend' | 'wati' | 'crm' | 'aws_s3' | 'zoom' | 'demio';
   displayName: string;
   isEnabled: boolean;
   config: Record<string, unknown>;
@@ -119,6 +119,9 @@ interface SdaContextValue {
   deleteOffer: (offerId: string) => Promise<void>;
   addCheckoutPage: (page: CheckoutPage) => Promise<void>;
   addCoupon: (coupon: Coupon) => Promise<void>;
+  saveCoupon: (coupon: Omit<Coupon, 'id' | 'usedCount'> & { id?: string; usedCount?: number }) => Promise<void>;
+  toggleCouponActive: (couponId: string, isActive: boolean) => Promise<void>;
+  deleteCoupon: (couponId: string) => Promise<void>;
   addCourseWithLesson: (input: { title: string; subtitle: string; mediaType?: 'video' | 'audio'; vimeoVideoId: string; s3AudioKey?: string; lessonTitle: string }) => Promise<void>;
   saveCourse: (input: {
     id?: string;
@@ -186,6 +189,7 @@ interface SdaContextValue {
   addCommentToPost: (postId: string, body: string) => void;
   toggleEventRsvp: (eventId: string) => void;
   addEvent: (input: Omit<LiveEvent, 'id' | 'rsvpCount' | 'rsvpedByMe'>) => void;
+  saveEvent: (input: Omit<LiveEvent, 'id' | 'rsvpCount' | 'rsvpedByMe'> & { id?: string }) => Promise<void>;
   deleteEvent: (eventId: string) => void;
   submitAssignment: (lessonId: string, responseText: string) => void;
   toggleAutomation: (ruleId: string) => void;
@@ -277,8 +281,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const loadSupabaseData = useCallback(async (uid: string | null) => {
     if (!supabase) return;
 
-    // 1. Public Catalog: Courses -> Modules -> Lessons, Offers -> Plans -> Items, Checkout Pages, Coupons, Site Settings, Flipbooks, Community Resources
-    const [cRes, mRes, lRes, oRes, pRes, oiRes, cpRes, coupRes, ssRes, fbRes, crRes] = await Promise.all([
+    // 1. Public Catalog: Courses -> Modules -> Lessons, Offers -> Plans -> Items, Checkout Pages, Coupons, Site Settings, Flipbooks, Community Resources, Live Events
+    const [cRes, mRes, lRes, oRes, pRes, oiRes, cpRes, coupRes, ssRes, fbRes, crRes, evRes] = await Promise.all([
       supabase.from('courses').select('*').order('created_at'),
       supabase.from('modules').select('*').order('position'),
       supabase.from('lessons').select('*').order('position'),
@@ -286,10 +290,11 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       supabase.from('offer_payment_plans').select('*').order('position'),
       supabase.from('offer_items').select('*'),
       supabase.from('checkout_pages').select('*').order('created_at', { ascending: false }),
-      supabase.from('coupons').select('*'),
+      supabase.from('coupons').select('*').order('created_at', { ascending: false }),
       supabase.from('site_settings').select('*').eq('id', 'default').maybeSingle(),
       supabase.from('flipbook_resources').select('*').order('created_at'),
       supabase.from('community_resources').select('*').order('position'),
+      supabase.from('live_events').select('*').order('created_at', { ascending: false }),
     ]);
 
     if (ssRes.data) {
@@ -430,7 +435,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       );
     }
 
-    if (coupRes.data && coupRes.data.length > 0) {
+    if (coupRes.data) {
       setCoupons(
         coupRes.data.map((cp) => ({
           id: cp.id,
@@ -445,6 +450,27 @@ export function SdaProvider({ children }: { children: ReactNode }) {
           usedCount: cp.used_count,
           expiresAt: cp.expires_at ?? undefined,
           isActive: cp.is_active,
+          isSecretKey: Boolean(cp.is_secret_key),
+        }))
+      );
+    }
+
+    if (evRes.data && evRes.data.length > 0) {
+      setEvents(
+        evRes.data.map((ev) => ({
+          id: ev.id,
+          title: ev.title,
+          hostName: ev.host_name ?? 'Santosh Acharya',
+          dateLabel: ev.date_label,
+          timeLabel: ev.time_label,
+          durationMinutes: ev.duration_minutes ?? 60,
+          platform: (ev.platform as 'manual' | 'zoom' | 'demio') ?? 'manual',
+          externalEventId: ev.external_event_id ?? undefined,
+          meetingUrl: ev.meeting_url,
+          description: ev.description ?? '',
+          rsvpCount: ev.rsvp_count ?? 0,
+          attendedCount: ev.attended_count ?? 0,
+          replayViews: ev.replay_views ?? 0,
         }))
       );
     }
@@ -1126,6 +1152,61 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     sdaService.saveCoupons(next);
   };
 
+  const saveCoupon: SdaContextValue['saveCoupon'] = async (coupon) => {
+    const cleanCode = coupon.code.trim().toUpperCase();
+    if (isSupabaseConfigured && supabase) {
+      const payload = {
+        code: cleanCode,
+        discount_type: coupon.discountType === 'percent' ? 'percent' : 'flat_paise',
+        discount_value:
+          coupon.discountType === 'percent' ? coupon.discountValue : coupon.discountValue * 100,
+        offer_id: coupon.offerId || null,
+        max_uses: coupon.maxUses || null,
+        expires_at: coupon.expiresAt || null,
+        is_active: coupon.isActive,
+        is_secret_key: Boolean(coupon.isSecretKey),
+      };
+      if (coupon.id) {
+        const { error } = await supabase.from('coupons').update(payload).eq('id', coupon.id);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('coupons').insert(payload);
+        if (error) throw error;
+      }
+      await loadSupabaseData(user.id);
+      return;
+    }
+    const id = coupon.id ?? `coup-${Date.now()}`;
+    const nextItem: Coupon = { ...coupon, id, code: cleanCode, usedCount: coupon.usedCount ?? 0 };
+    const next = coupon.id
+      ? coupons.map((c) => (c.id === id ? nextItem : c))
+      : [nextItem, ...coupons];
+    setCoupons(next);
+    sdaService.saveCoupons(next);
+  };
+
+  const toggleCouponActive: SdaContextValue['toggleCouponActive'] = async (couponId, isActive) => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('coupons').update({ is_active: isActive }).eq('id', couponId);
+      await loadSupabaseData(user.id);
+      return;
+    }
+    const next = coupons.map((c) => (c.id === couponId ? { ...c, isActive } : c));
+    setCoupons(next);
+    sdaService.saveCoupons(next);
+  };
+
+  const deleteCoupon: SdaContextValue['deleteCoupon'] = async (couponId) => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('coupons').delete().eq('id', couponId);
+      await loadSupabaseData(user.id);
+      return;
+    }
+    const next = coupons.filter((c) => c.id !== couponId);
+    setCoupons(next);
+    sdaService.saveCoupons(next);
+  };
+
   const addCourseWithLesson = async (input: {
     title: string;
     subtitle: string;
@@ -1717,7 +1798,55 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     ]);
   };
 
-  const deleteEvent: SdaContextValue['deleteEvent'] = (eventId) => {
+  const saveEvent: SdaContextValue['saveEvent'] = async (input) => {
+    if (isSupabaseConfigured && supabase) {
+      const payload = {
+        title: input.title.trim(),
+        host_name: input.hostName.trim() || user.fullName,
+        date_label: input.dateLabel.trim(),
+        time_label: input.timeLabel.trim(),
+        duration_minutes: input.durationMinutes ?? 60,
+        platform: input.platform ?? 'manual',
+        external_event_id: input.externalEventId?.trim() || null,
+        meeting_url: input.meetingUrl.trim(),
+        description: input.description.trim(),
+        attended_count: input.attendedCount ?? 0,
+        replay_views: input.replayViews ?? 0,
+      };
+      if (input.id) {
+        const { error } = await supabase.from('live_events').update(payload).eq('id', input.id);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('live_events').insert(payload);
+        if (error) throw error;
+      }
+      await loadSupabaseData(user.id);
+      return;
+    }
+
+    if (input.id) {
+      setEvents((prev) =>
+        prev.map((ev) => (ev.id === input.id ? { ...ev, ...input, id: input.id! } : ev))
+      );
+      return;
+    }
+    setEvents((prev) => [
+      {
+        ...input,
+        id: `ev-${Date.now()}`,
+        rsvpCount: 0,
+        rsvpedByMe: false,
+      },
+      ...prev,
+    ]);
+  };
+
+  const deleteEvent: SdaContextValue['deleteEvent'] = async (eventId) => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('live_events').delete().eq('id', eventId);
+      await loadSupabaseData(user.id);
+      return;
+    }
     setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
   };
 
@@ -1799,6 +1928,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         deleteOffer,
         addCheckoutPage,
         addCoupon,
+        saveCoupon,
+        toggleCouponActive,
+        deleteCoupon,
         addCourseWithLesson,
         saveCourse,
         deleteCourse,
@@ -1820,6 +1952,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         addCommentToPost,
         toggleEventRsvp,
         addEvent,
+        saveEvent,
         deleteEvent,
         submitAssignment,
         toggleAutomation,

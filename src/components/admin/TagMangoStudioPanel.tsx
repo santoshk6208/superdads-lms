@@ -3,20 +3,35 @@ import {
   Award,
   BarChart3,
   Calendar,
+  Clock,
   Copy,
+  Edit3,
   GitBranch,
+  KeyRound,
+  PauseCircle,
+  PlayCircle,
   Plus,
+  RefreshCw,
   Tag,
   Trash2,
   TrendingUp,
+  Users,
   Video,
   Webhook,
 } from 'lucide-react';
 import { useSda } from '../../context/SdaContext';
+import type { Coupon, LiveEvent } from '../../types/sda';
 
 interface TagMangoStudioPanelProps {
   mode: 'analytics' | 'coupons' | 'events' | 'tracking';
   onNotify: (msg: string) => void;
+}
+
+function generateSecretCouponKey(length = 12): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const arr = new Uint32Array(length);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (n) => chars[n % chars.length]).join('');
 }
 
 export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps) {
@@ -26,29 +41,56 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
     contacts,
     courses,
     coupons,
-    addCoupon,
+    saveCoupon,
+    toggleCouponActive,
+    deleteCoupon,
     events,
-    addEvent,
+    saveEvent,
     deleteEvent,
     certificates,
+    integrations,
+    saveIntegration,
     user,
   } = useSda();
 
-  // Coupon form
+  // Coupon form state
+  const [editingCouponId, setEditingCouponId] = useState<string | null>(null);
   const [couponCode, setCouponCode] = useState('');
   const [discountType, setDiscountType] = useState<'percent' | 'flat_inr'>('percent');
   const [discountValue, setDiscountValue] = useState('20');
   const [couponOfferId, setCouponOfferId] = useState('');
+  const [couponMaxUses, setCouponMaxUses] = useState('');
+  const [couponExpiresAt, setCouponExpiresAt] = useState('');
+  const [couponIsSecret, setCouponIsSecret] = useState(false);
+  const [couponIsActive, setCouponIsActive] = useState(true);
 
-  // Event form
+  // Event form state
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [evTitle, setEvTitle] = useState('');
   const [evHost, setEvHost] = useState(user.fullName);
   const [evDate, setEvDate] = useState('Saturday, 10 Jan');
   const [evTime, setEvTime] = useState('8:00 PM IST');
+  const [evDuration, setEvDuration] = useState('60');
+  const [evPlatform, setEvPlatform] = useState<'manual' | 'zoom' | 'demio'>('manual');
+  const [evExternalId, setEvExternalId] = useState('');
   const [evUrl, setEvUrl] = useState('https://zoom.us/j/');
   const [evDesc, setEvDesc] = useState('');
+  const [evAttended, setEvAttended] = useState('0');
+  const [evReplayViews, setEvReplayViews] = useState('0');
 
-  // Tracking Pixels (persisted in localStorage for instant studio preview)
+  // Zoom & Demio Integration state
+  const zoomInt = integrations.find((i) => i.id === 'zoom');
+  const demioInt = integrations.find((i) => i.id === 'demio');
+  const [zoomAccountId, setZoomAccountId] = useState(String(zoomInt?.config?.account_id ?? ''));
+  const [zoomClientId, setZoomClientId] = useState(String(zoomInt?.config?.client_id ?? ''));
+  const [zoomClientSecret, setZoomClientSecret] = useState(
+    String(zoomInt?.config?.client_secret ?? '')
+  );
+  const [demioApiKey, setDemioApiKey] = useState(String(demioInt?.config?.api_key ?? ''));
+  const [demioApiSecret, setDemioApiSecret] = useState(String(demioInt?.config?.api_secret ?? ''));
+  const [showProviderSetup, setShowProviderSetup] = useState(false);
+
+  // Tracking Pixels
   const [metaPixel, setMetaPixel] = useState(() => localStorage.getItem('sda_meta_pixel') ?? '');
   const [gtmId, setGtmId] = useState(() => localStorage.getItem('sda_gtm_id') ?? '');
   const [zapierHook, setZapierHook] = useState(() => localStorage.getItem('sda_zapier_hook') ?? '');
@@ -61,7 +103,6 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
     const convRate =
       contacts.length > 0 ? Math.round((customersCount / contacts.length) * 100) : 0;
 
-    // Group offers into TagMango-style Value Ladder Levels
     const level0 = offers.filter((o) => o.isFree);
     const level1 = offers.filter(
       (o) => !o.isFree && (o.paymentPlans[0]?.amountInr ?? 0) > 0 && (o.paymentPlans[0]?.amountInr ?? 0) <= 2500
@@ -170,109 +211,282 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
   }
 
   if (mode === 'coupons') {
-    const handleCreateCoupon = async (e: FormEvent) => {
+    const resetCouponForm = () => {
+      setEditingCouponId(null);
+      setCouponCode('');
+      setDiscountType('percent');
+      setDiscountValue('20');
+      setCouponOfferId('');
+      setCouponMaxUses('');
+      setCouponExpiresAt('');
+      setCouponIsSecret(false);
+      setCouponIsActive(true);
+    };
+
+    const loadCouponForEdit = (c: Coupon) => {
+      setEditingCouponId(c.id);
+      setCouponCode(c.code);
+      setDiscountType(c.discountType);
+      setDiscountValue(String(c.discountValue));
+      setCouponOfferId(c.offerId ?? '');
+      setCouponMaxUses(c.maxUses ? String(c.maxUses) : '');
+      setCouponExpiresAt(c.expiresAt ? c.expiresAt.slice(0, 16) : '');
+      setCouponIsSecret(Boolean(c.isSecretKey));
+      setCouponIsActive(c.isActive);
+    };
+
+    const handleSaveCoupon = async (e: FormEvent) => {
       e.preventDefault();
       if (!couponCode.trim()) return;
-      await addCoupon({
-        id: `coup-${Date.now()}`,
+      await saveCoupon({
+        id: editingCouponId ?? undefined,
         code: couponCode.trim().toUpperCase(),
         discountType,
         discountValue: Math.max(1, Number(discountValue) || 10),
         offerId: couponOfferId || undefined,
-        usedCount: 0,
-        isActive: true,
+        maxUses: couponMaxUses ? Math.max(1, Number(couponMaxUses)) : undefined,
+        expiresAt: couponExpiresAt ? new Date(couponExpiresAt).toISOString() : undefined,
+        isActive: couponIsActive,
+        isSecretKey: couponIsSecret,
       });
-      setCouponCode('');
-      onNotify('Coupon created and synced to database.');
+      onNotify(editingCouponId ? 'Coupon updated.' : 'Coupon created and synced.');
+      resetCouponForm();
     };
 
     return (
-      <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
+      <div className="grid gap-6 lg:grid-cols-[1fr_1.45fr]">
         <form
-          onSubmit={handleCreateCoupon}
+          onSubmit={handleSaveCoupon}
           className="space-y-4 rounded-2xl border border-[#e5e5ea] bg-white p-6 self-start"
         >
-          <div className="flex items-center gap-2">
-            <Tag className="h-4 w-4 text-blue-600" />
-            <h2 className="text-sm font-bold text-[#1d1d1f]">Create Discount Coupon</h2>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Tag className="h-4 w-4 text-blue-600" />
+              <h2 className="text-sm font-bold text-[#1d1d1f]">
+                {editingCouponId ? 'Edit Coupon' : 'Create Coupon / Secret Key'}
+              </h2>
+            </div>
+            {editingCouponId && (
+              <button
+                type="button"
+                onClick={resetCouponForm}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+              >
+                Cancel Edit
+              </button>
+            )}
           </div>
-          <input
-            required
-            value={couponCode}
-            onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-            placeholder="Code (e.g., SUPERDAD20)"
-            className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs font-mono uppercase"
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <select
-              value={discountType}
-              onChange={(e) => setDiscountType(e.target.value as 'percent' | 'flat_inr')}
-              className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5 text-xs"
-            >
-              <option value="percent">Percentage (%)</option>
-              <option value="flat_inr">Flat Amount (₹)</option>
-            </select>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label className="text-xs font-semibold text-[#1d1d1f]">
+                Coupon Code or 12-Char Secret Key
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setCouponCode(generateSecretCouponKey(12));
+                  setCouponIsSecret(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+              >
+                <KeyRound className="h-3 w-3" /> Generate Secret Key
+              </button>
+            </div>
             <input
-              type="number"
-              min={1}
               required
-              value={discountValue}
-              onChange={(e) => setDiscountValue(e.target.value)}
-              className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5 text-xs"
+              value={couponCode}
+              onChange={(e) => {
+                setCouponCode(e.target.value.toUpperCase());
+                setCouponIsSecret(false);
+              }}
+              placeholder="e.g. SUPERDAD20 or click Generate Secret Key"
+              className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs font-mono uppercase"
             />
           </div>
-          <select
-            value={couponOfferId}
-            onChange={(e) => setCouponOfferId(e.target.value)}
-            className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5 text-xs"
-          >
-            <option value="">All Offers</option>
-            {offers.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
-            ))}
-          </select>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-[#6e6e73]">
+                Discount Type
+              </label>
+              <select
+                value={discountType}
+                onChange={(e) => setDiscountType(e.target.value as 'percent' | 'flat_inr')}
+                className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5 text-xs"
+              >
+                <option value="percent">Percentage (%)</option>
+                <option value="flat_inr">Flat Amount (₹)</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-[#6e6e73]">Value</label>
+              <input
+                type="number"
+                min={1}
+                required
+                value={discountValue}
+                onChange={(e) => setDiscountValue(e.target.value)}
+                className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5 text-xs"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#6e6e73]">
+              Offer Scope
+            </label>
+            <select
+              value={couponOfferId}
+              onChange={(e) => setCouponOfferId(e.target.value)}
+              className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5 text-xs"
+            >
+              <option value="">All Offers</option>
+              {offers.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-[#6e6e73]">
+                Valid Until (Optional)
+              </label>
+              <input
+                type="datetime-local"
+                value={couponExpiresAt}
+                onChange={(e) => setCouponExpiresAt(e.target.value)}
+                className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-[#6e6e73]">
+                Max Uses (Optional)
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={couponMaxUses}
+                onChange={(e) => setCouponMaxUses(e.target.value)}
+                placeholder="Unlimited"
+                className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+
           <button
             type="submit"
             className="w-full rounded-full bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
           >
-            Save Coupon
+            {editingCouponId ? 'Update Coupon' : 'Save Coupon'}
           </button>
         </form>
 
         <section className="rounded-2xl border border-[#e5e5ea] bg-white p-6">
-          <h2 className="text-sm font-bold text-[#1d1d1f]">Active Coupons ({coupons.length})</h2>
+          <h2 className="text-sm font-bold text-[#1d1d1f]">
+            Coupons &amp; Secret Keys ({coupons.length})
+          </h2>
           <div className="mt-4 space-y-2.5">
             {coupons.length === 0 ? (
               <p className="text-xs text-[#6e6e73]">No coupons created yet.</p>
             ) : (
               coupons.map((c) => {
                 const linkedOffer = offers.find((o) => o.id === c.offerId);
+                const expired = Boolean(c.expiresAt && new Date(c.expiresAt) <= new Date());
                 return (
                   <div
                     key={c.id}
-                    className="flex items-center justify-between rounded-xl border border-[#e5e5ea] p-3.5 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e5e5ea] p-3.5 text-xs"
                   >
-                    <div>
-                      <p className="font-mono font-bold text-[#1d1d1f]">{c.code}</p>
-                      <p className="text-[#6e6e73]">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-mono font-bold text-[#1d1d1f]">{c.code}</p>
+                        {c.isSecretKey && (
+                          <span className="rounded-full bg-purple-50 px-2 py-0.5 text-[10px] font-semibold text-purple-700">
+                            Secret Key
+                          </span>
+                        )}
+                        {!c.isActive ? (
+                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                            Revoked / Paused
+                          </span>
+                        ) : expired ? (
+                          <span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700">
+                            Expired
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[#6e6e73]">
                         {c.discountType === 'percent'
                           ? `${c.discountValue}% off`
                           : `₹${c.discountValue} off`}{' '}
-                        · {linkedOffer ? linkedOffer.name : 'All Offers'}
+                        · {linkedOffer ? linkedOffer.name : 'All Offers'} · Used: {c.usedCount}
+                        {c.maxUses ? `/${c.maxUses}` : ''}
+                        {c.expiresAt
+                          ? ` · Expires ${new Date(c.expiresAt).toLocaleDateString()}`
+                          : ''}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(c.code);
-                        onNotify(`Copied ${c.code}`);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#e5e5ea] px-2.5 py-1 text-xs font-semibold hover:bg-[#f5f5f7]"
-                    >
-                      <Copy className="h-3 w-3" /> Copy
-                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(c.code);
+                          onNotify(`Copied ${c.code}`);
+                        }}
+                        title="Copy code"
+                        className="rounded-lg border border-[#e5e5ea] p-1.5 text-slate-600 hover:bg-[#f5f5f7]"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => loadCouponForEdit(c)}
+                        title="Edit coupon"
+                        className="rounded-lg border border-[#e5e5ea] p-1.5 text-slate-600 hover:bg-[#f5f5f7]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await toggleCouponActive(c.id, !c.isActive);
+                          onNotify(c.isActive ? `Paused ${c.code}` : `Reactivated ${c.code}`);
+                        }}
+                        title={c.isActive ? 'Temporarily revoke' : 'Reactivate'}
+                        className={`rounded-lg border p-1.5 ${
+                          c.isActive
+                            ? 'border-amber-200 text-amber-700 hover:bg-amber-50'
+                            : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                        }`}
+                      >
+                        {c.isActive ? (
+                          <PauseCircle className="h-3.5 w-3.5" />
+                        ) : (
+                          <PlayCircle className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm(`Delete coupon ${c.code}?`)) return;
+                          await deleteCoupon(c.id);
+                          onNotify(`Deleted ${c.code}`);
+                        }}
+                        title="Delete coupon"
+                        className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 );
               })
@@ -284,111 +498,374 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
   }
 
   if (mode === 'events') {
-    const handleAddEvent = (e: FormEvent) => {
+    const resetEventForm = () => {
+      setEditingEventId(null);
+      setEvTitle('');
+      setEvHost(user.fullName);
+      setEvDate('Saturday, 10 Jan');
+      setEvTime('8:00 PM IST');
+      setEvDuration('60');
+      setEvPlatform('manual');
+      setEvExternalId('');
+      setEvUrl('https://zoom.us/j/');
+      setEvDesc('');
+      setEvAttended('0');
+      setEvReplayViews('0');
+    };
+
+    const loadEventForEdit = (ev: LiveEvent) => {
+      setEditingEventId(ev.id);
+      setEvTitle(ev.title);
+      setEvHost(ev.hostName);
+      setEvDate(ev.dateLabel);
+      setEvTime(ev.timeLabel);
+      setEvDuration(String(ev.durationMinutes ?? 60));
+      setEvPlatform(ev.platform ?? 'manual');
+      setEvExternalId(ev.externalEventId ?? '');
+      setEvUrl(ev.meetingUrl);
+      setEvDesc(ev.description);
+      setEvAttended(String(ev.attendedCount ?? 0));
+      setEvReplayViews(String(ev.replayViews ?? 0));
+    };
+
+    const handleSaveEvent = async (e: FormEvent) => {
       e.preventDefault();
       if (!evTitle.trim()) return;
-      addEvent({
+      await saveEvent({
+        id: editingEventId ?? undefined,
         title: evTitle.trim(),
         hostName: evHost.trim() || user.fullName,
         dateLabel: evDate.trim(),
         timeLabel: evTime.trim(),
+        durationMinutes: Math.max(15, Number(evDuration) || 60),
+        platform: evPlatform,
+        externalEventId: evExternalId.trim() || undefined,
         meetingUrl: evUrl.trim(),
         description: evDesc.trim(),
+        attendedCount: Math.max(0, Number(evAttended) || 0),
+        replayViews: Math.max(0, Number(evReplayViews) || 0),
       });
-      setEvTitle('');
-      setEvDesc('');
-      onNotify('Live workshop published to /events.');
+      onNotify(editingEventId ? 'Workshop updated.' : 'Live workshop published to /events.');
+      resetEventForm();
     };
 
-    return (
-      <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
-        <form
-          onSubmit={handleAddEvent}
-          className="space-y-4 rounded-2xl border border-[#e5e5ea] bg-white p-6 self-start"
-        >
-          <div className="flex items-center gap-2">
-            <Calendar className="h-4 w-4 text-blue-600" />
-            <h2 className="text-sm font-bold text-[#1d1d1f]">Schedule Live Workshop</h2>
-          </div>
-          <input
-            required
-            value={evTitle}
-            onChange={(e) => setEvTitle(e.target.value)}
-            placeholder="Workshop Title (e.g., Sunday Fathers Circle)"
-            className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <input
-              value={evDate}
-              onChange={(e) => setEvDate(e.target.value)}
-              placeholder="Date (e.g., Sat, 10 Jan)"
-              className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5 text-xs"
-            />
-            <input
-              value={evTime}
-              onChange={(e) => setEvTime(e.target.value)}
-              placeholder="Time (e.g., 8:00 PM IST)"
-              className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2.5 text-xs"
-            />
-          </div>
-          <input
-            value={evHost}
-            onChange={(e) => setEvHost(e.target.value)}
-            placeholder="Host Name"
-            className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-          />
-          <input
-            value={evUrl}
-            onChange={(e) => setEvUrl(e.target.value)}
-            placeholder="Zoom / Google Meet URL"
-            className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-          />
-          <textarea
-            rows={2}
-            value={evDesc}
-            onChange={(e) => setEvDesc(e.target.value)}
-            placeholder="Workshop agenda..."
-            className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-          />
-          <button
-            type="submit"
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
-          >
-            <Plus className="h-4 w-4" /> Publish Workshop
-          </button>
-        </form>
+    const totalRsvps = events.reduce((acc, e) => acc + (e.rsvpCount ?? 0), 0);
+    const totalAttended = events.reduce((acc, e) => acc + (e.attendedCount ?? 0), 0);
+    const totalReplays = events.reduce((acc, e) => acc + (e.replayViews ?? 0), 0);
+    const attendanceRate =
+      totalRsvps > 0 ? Math.round((totalAttended / totalRsvps) * 100) : 0;
 
-        <section className="rounded-2xl border border-[#e5e5ea] bg-white p-6">
-          <h2 className="text-sm font-bold text-[#1d1d1f]">Scheduled Workshops ({events.length})</h2>
-          <div className="mt-4 space-y-3">
-            {events.map((ev) => (
-              <div
-                key={ev.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-[#e5e5ea] p-4 text-xs"
-              >
-                <div>
-                  <p className="font-semibold text-[#1d1d1f] flex items-center gap-1.5">
-                    <Video className="h-3.5 w-3.5 text-blue-600" />
-                    {ev.title}
-                  </p>
-                  <p className="mt-0.5 text-[#6e6e73]">
-                    {ev.dateLabel} · {ev.timeLabel} · Host: {ev.hostName} · {ev.rsvpCount} RSVPs
-                  </p>
-                </div>
+    return (
+      <div className="space-y-6">
+        {/* Event Attendance & Zoom/Demio Reporting Dashboard */}
+        <div className="grid gap-4 sm:grid-cols-4">
+          <div className="rounded-2xl border border-[#e5e5ea] bg-white p-5">
+            <p className="text-xs text-[#6e6e73]">Total Workshops</p>
+            <p className="mt-1 text-2xl font-bold text-[#1d1d1f]">{events.length}</p>
+          </div>
+          <div className="rounded-2xl border border-[#e5e5ea] bg-white p-5">
+            <div className="flex items-center justify-between text-xs text-[#6e6e73]">
+              <span>Registered / RSVPs</span>
+              <Users className="h-4 w-4 text-blue-600" />
+            </div>
+            <p className="mt-1 text-2xl font-bold text-[#1d1d1f]">{totalRsvps}</p>
+          </div>
+          <div className="rounded-2xl border border-[#e5e5ea] bg-white p-5">
+            <p className="text-xs text-[#6e6e73]">Live Attended ({attendanceRate}%)</p>
+            <p className="mt-1 text-2xl font-bold text-emerald-700">{totalAttended}</p>
+          </div>
+          <div className="rounded-2xl border border-[#e5e5ea] bg-white p-5">
+            <p className="text-xs text-[#6e6e73]">Replay Views</p>
+            <p className="mt-1 text-2xl font-bold text-[#1d1d1f]">{totalReplays}</p>
+          </div>
+        </div>
+
+        {/* Zoom & Demio Connector Bar */}
+        <div className="rounded-2xl border border-[#e5e5ea] bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#1d1d1f]">
+                Zoom &amp; Demio Webinar Connections
+              </h3>
+              <p className="text-xs text-[#6e6e73]">
+                Zoom: {zoomInt?.isEnabled ? 'Connected' : 'Not connected'} · Demio:{' '}
+                {demioInt?.isEnabled ? 'Connected' : 'Not connected'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowProviderSetup((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#e5e5ea] px-4 py-2 text-xs font-semibold text-[#1d1d1f] hover:bg-[#f5f5f7]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {showProviderSetup ? 'Hide API Settings' : 'Connect Zoom / Demio'}
+            </button>
+          </div>
+
+          {showProviderSetup && (
+            <div className="mt-4 grid gap-4 border-t border-[#e5e5ea] pt-4 md:grid-cols-2">
+              <div className="space-y-2.5 rounded-xl bg-[#f5f5f7] p-4">
+                <p className="text-xs font-bold text-[#1d1d1f]">Zoom Server-to-Server OAuth</p>
+                <input
+                  value={zoomAccountId}
+                  onChange={(e) => setZoomAccountId(e.target.value)}
+                  placeholder="Zoom Account ID"
+                  className="w-full rounded-lg border border-[#e5e5ea] bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  value={zoomClientId}
+                  onChange={(e) => setZoomClientId(e.target.value)}
+                  placeholder="Zoom Client ID"
+                  className="w-full rounded-lg border border-[#e5e5ea] bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  type="password"
+                  value={zoomClientSecret}
+                  onChange={(e) => setZoomClientSecret(e.target.value)}
+                  placeholder="Zoom Client Secret"
+                  className="w-full rounded-lg border border-[#e5e5ea] bg-white px-3 py-2 text-xs"
+                />
                 <button
                   type="button"
-                  onClick={() => {
-                    deleteEvent(ev.id);
-                    onNotify(`Removed "${ev.title}".`);
+                  onClick={async () => {
+                    await saveIntegration('zoom', Boolean(zoomAccountId && zoomClientId), {
+                      account_id: zoomAccountId.trim(),
+                      client_id: zoomClientId.trim(),
+                      client_secret: zoomClientSecret.trim(),
+                    });
+                    onNotify('Zoom integration saved.');
                   }}
-                  className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                  className="rounded-full bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  Save Zoom
                 </button>
               </div>
-            ))}
-          </div>
-        </section>
+
+              <div className="space-y-2.5 rounded-xl bg-[#f5f5f7] p-4">
+                <p className="text-xs font-bold text-[#1d1d1f]">Demio API Connection</p>
+                <input
+                  value={demioApiKey}
+                  onChange={(e) => setDemioApiKey(e.target.value)}
+                  placeholder="Demio API Key"
+                  className="w-full rounded-lg border border-[#e5e5ea] bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  type="password"
+                  value={demioApiSecret}
+                  onChange={(e) => setDemioApiSecret(e.target.value)}
+                  placeholder="Demio API Secret"
+                  className="w-full rounded-lg border border-[#e5e5ea] bg-white px-3 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await saveIntegration('demio', Boolean(demioApiKey), {
+                      api_key: demioApiKey.trim(),
+                      api_secret: demioApiSecret.trim(),
+                    });
+                    onNotify('Demio integration saved.');
+                  }}
+                  className="rounded-full bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white"
+                >
+                  Save Demio
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
+          <form
+            onSubmit={handleSaveEvent}
+            className="space-y-3.5 rounded-2xl border border-[#e5e5ea] bg-white p-6 self-start"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-blue-600" />
+                <h2 className="text-sm font-bold text-[#1d1d1f]">
+                  {editingEventId ? 'Edit Live Workshop' : 'Schedule Live Workshop'}
+                </h2>
+              </div>
+              {editingEventId && (
+                <button
+                  type="button"
+                  onClick={resetEventForm}
+                  className="text-xs font-semibold text-slate-500"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+
+            <input
+              required
+              value={evTitle}
+              onChange={(e) => setEvTitle(e.target.value)}
+              placeholder="Workshop Title (e.g., Sunday Fathers Circle)"
+              className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
+            />
+            <div className="grid grid-cols-3 gap-2.5">
+              <input
+                value={evDate}
+                onChange={(e) => setEvDate(e.target.value)}
+                placeholder="Date"
+                className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+              />
+              <input
+                value={evTime}
+                onChange={(e) => setEvTime(e.target.value)}
+                placeholder="Time"
+                className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+              />
+              <input
+                type="number"
+                min={15}
+                value={evDuration}
+                onChange={(e) => setEvDuration(e.target.value)}
+                placeholder="Mins"
+                title="Duration in minutes"
+                className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <select
+                value={evPlatform}
+                onChange={(e) => setEvPlatform(e.target.value as 'manual' | 'zoom' | 'demio')}
+                className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+              >
+                <option value="manual">Manual / Custom Link</option>
+                <option value="zoom">Zoom Meeting / Webinar</option>
+                <option value="demio">Demio Webinar</option>
+              </select>
+              <input
+                value={evExternalId}
+                onChange={(e) => setEvExternalId(e.target.value)}
+                placeholder={
+                  evPlatform === 'zoom'
+                    ? 'Zoom Meeting ID'
+                    : evPlatform === 'demio'
+                      ? 'Demio Event ID'
+                      : 'Host Name'
+                }
+                className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+              />
+            </div>
+
+            <input
+              value={evHost}
+              onChange={(e) => setEvHost(e.target.value)}
+              placeholder="Host Name"
+              className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs"
+            />
+            <input
+              value={evUrl}
+              onChange={(e) => setEvUrl(e.target.value)}
+              placeholder="Join URL (Zoom / Demio / Google Meet)"
+              className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs"
+            />
+            <textarea
+              rows={2}
+              value={evDesc}
+              onChange={(e) => setEvDesc(e.target.value)}
+              placeholder="Workshop agenda..."
+              className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs"
+            />
+
+            {editingEventId && (
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold text-[#6e6e73]">
+                    Attended Count
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={evAttended}
+                    onChange={(e) => setEvAttended(e.target.value)}
+                    className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold text-[#6e6e73]">
+                    Replay Views
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={evReplayViews}
+                    onChange={(e) => setEvReplayViews(e.target.value)}
+                    className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
+            >
+              <Plus className="h-4 w-4" />
+              {editingEventId ? 'Save Workshop Changes' : 'Publish Workshop'}
+            </button>
+          </form>
+
+          <section className="rounded-2xl border border-[#e5e5ea] bg-white p-6">
+            <h2 className="text-sm font-bold text-[#1d1d1f]">
+              Workshops &amp; Attendance Reports ({events.length})
+            </h2>
+            <div className="mt-4 space-y-3">
+              {events.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e5e5ea] p-4 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Video className="h-3.5 w-3.5 text-blue-600" />
+                      <p className="font-semibold text-[#1d1d1f]">{ev.title}</p>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
+                        {ev.platform ?? 'manual'}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                        <Clock className="h-2.5 w-2.5" /> {ev.durationMinutes ?? 60} min
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[#6e6e73]">
+                      {ev.dateLabel} · {ev.timeLabel} · Host: {ev.hostName}
+                    </p>
+                    <p className="mt-1 text-[11px] font-medium text-slate-700">
+                      RSVPs: {ev.rsvpCount} · Attended: {ev.attendedCount ?? 0} · Replays:{' '}
+                      {ev.replayViews ?? 0}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => loadEventForEdit(ev)}
+                      title="Edit workshop"
+                      className="rounded-lg border border-[#e5e5ea] p-1.5 text-slate-600 hover:bg-[#f5f5f7]"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deleteEvent(ev.id);
+                        onNotify(`Removed "${ev.title}".`);
+                      }}
+                      title="Delete workshop"
+                      className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
       </div>
     );
   }
@@ -487,7 +964,8 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
               >
                 <p className="font-semibold text-[#1d1d1f]">{cert.courseTitle}</p>
                 <p className="text-[#6e6e73]">
-                  {cert.recipientName} · Code: <span className="font-mono">{cert.certificateCode}</span>
+                  {cert.recipientName} · Code:{' '}
+                  <span className="font-mono">{cert.certificateCode}</span>
                 </p>
               </div>
             ))}

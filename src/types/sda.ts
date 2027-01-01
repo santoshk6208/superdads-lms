@@ -155,6 +155,7 @@ export interface Coupon {
   usedCount: number;
   expiresAt?: string;
   isActive: boolean;
+  isSecretKey?: boolean;
 }
 
 export interface CountdownTimer {
@@ -297,9 +298,14 @@ export interface LiveEvent {
   hostName: string;
   dateLabel: string;
   timeLabel: string;
+  durationMinutes?: number;
+  platform?: 'manual' | 'zoom' | 'demio';
+  externalEventId?: string;
   meetingUrl: string;
   description: string;
   rsvpCount: number;
+  attendedCount?: number;
+  replayViews?: number;
   rsvpedByMe?: boolean;
 }
 

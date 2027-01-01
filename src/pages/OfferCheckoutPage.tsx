@@ -132,6 +132,12 @@ export function OfferCheckoutPage() {
     if (!clean) return { valid: false, discountInr: 0, message: 'Enter a coupon code.' };
     const found = coupons.find((c) => c.code.toUpperCase() === clean && c.isActive !== false);
     if (found) {
+      if (found.expiresAt && new Date(found.expiresAt) <= new Date()) {
+        return { valid: false, discountInr: 0, message: 'This coupon has expired.' };
+      }
+      if (found.maxUses && found.usedCount >= found.maxUses) {
+        return { valid: false, discountInr: 0, message: 'This coupon has reached its usage limit.' };
+      }
       if (found.offerId && found.offerId !== offer.id) {
         return { valid: false, discountInr: 0, message: 'Coupon is not valid for this offer.' };
       }

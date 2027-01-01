@@ -71,9 +71,16 @@ export function EventsPage() {
                       </div>
                       <div>
                         <h3 className="text-sm font-bold text-[#111827]">{ev.title}</h3>
-                        <p className="mt-1 text-xs font-semibold text-[#1f2937]">{ev.timeLabel}</p>
+                        <p className="mt-1 text-xs font-semibold text-[#1f2937]">
+                          {ev.timeLabel} · {ev.durationMinutes ?? 60} mins
+                        </p>
                         <p className="mt-1 text-xs text-[#6b7280]">
-                          {ev.rsvpCount} attending · Zoom Webinar – recurring fixed link
+                          {ev.rsvpCount} attending ·{' '}
+                          {ev.platform === 'demio'
+                            ? 'Demio Webinar'
+                            : ev.platform === 'zoom'
+                              ? 'Zoom Webinar'
+                              : 'Live Session'}
                         </p>
                       </div>
                     </div>
