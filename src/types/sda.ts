@@ -82,7 +82,18 @@ export interface Module {
   courseId: string;
   title: string;
   position: number;
+  dripMode?: 'none' | 'previous_section' | 'enrollment_offset' | 'specific_date';
+  dripOffsetDays?: number;
+  dripReleaseAt?: string;
   lessons: Lesson[];
+}
+
+export interface Enrollment {
+  id: string;
+  userId: string;
+  courseId: string;
+  dripAnchorAt: string;
+  state: 'active' | 'completed' | 'paused';
 }
 
 export interface FlipbookPage {
@@ -318,6 +329,7 @@ export interface AssignmentSubmission {
   responseText: string;
   submittedAt: string;
   status: 'submitted' | 'reviewed';
+  feedback?: string;
 }
 
 export interface Certificate {

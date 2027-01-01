@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { type SectionDripMode } from '../lib/dripResolver';
 import { resolveCourseAccess } from '../lib/entitlementResolver';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { sdaService } from '../services/sdaService';
@@ -18,6 +19,7 @@ import type {
   CountdownTimer,
   Coupon,
   Course,
+  Enrollment,
   Entitlement,
   FlipbookResource,
   LeaderboardEntry,
@@ -67,6 +69,7 @@ interface SdaContextValue {
   contacts: Contact[];
   orders: Order[];
   entitlements: Entitlement[];
+  enrollments: Enrollment[];
   progress: Record<string, LessonProgress>;
   integrations: IntegrationSetting[];
   commLogs: CommunicationLog[];
@@ -140,6 +143,9 @@ interface SdaContextValue {
     courseId: string;
     title: string;
     position: number;
+    dripMode?: SectionDripMode;
+    dripOffsetDays?: number;
+    dripReleaseAt?: string;
   }) => Promise<string>;
   deleteModule: (moduleId: string) => Promise<void>;
   saveLesson: (input: {
@@ -244,6 +250,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const [entitlements, setEntitlements] = useState<Entitlement[]>(() =>
     sdaService.getEntitlements()
   );
+  const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [progress, setProgress] = useState<Record<string, LessonProgress>>(() =>
     sdaService.getProgress()
   );
@@ -347,6 +354,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
             courseId: m.course_id,
             title: m.title,
             position: m.position,
+            dripMode: (m.drip_mode as SectionDripMode) ?? 'none',
+            dripOffsetDays: typeof m.drip_offset_days === 'number' ? m.drip_offset_days : 0,
+            dripReleaseAt: m.drip_release_at ?? undefined,
             lessons: (lRes.data ?? [])
               .filter((l) => l.module_id === m.id)
               .map((l) => ({
@@ -483,13 +493,41 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    // 2. Authenticated User Profile, Own Entitlements, Own Orders, Own Progress
-    const [profRes, entRes, ordRes, progRes] = await Promise.all([
+    // 2. Authenticated User Profile, Own Entitlements, Own Orders, Own Progress, Own Enrollments & Assignments
+    const [profRes, entRes, ordRes, progRes, enrRes, assignRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', uid).maybeSingle(),
       supabase.from('entitlements').select('*').eq('user_id', uid),
       supabase.from('orders').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
       supabase.from('lesson_progress').select('*').eq('user_id', uid),
+      supabase.from('enrollments').select('*').eq('user_id', uid),
+      supabase.from('assignment_attempts').select('*').eq('user_id', uid),
     ]);
+
+    if (enrRes.data) {
+      setEnrollments(
+        enrRes.data.map((en) => ({
+          id: en.id,
+          userId: en.user_id,
+          courseId: en.course_id,
+          dripAnchorAt: en.drip_anchor_at,
+          state: en.state,
+        }))
+      );
+    }
+
+    if (assignRes.data) {
+      const aMap: Record<string, AssignmentSubmission> = {};
+      for (const a of assignRes.data) {
+        aMap[a.lesson_id] = {
+          lessonId: a.lesson_id,
+          responseText: a.response_text,
+          submittedAt: a.updated_at ?? a.created_at,
+          status: a.status,
+          feedback: a.feedback ?? undefined,
+        };
+      }
+      setAssignments(aMap);
+    }
 
     const role = (profRes.data?.role as 'member' | 'admin') ?? 'member';
     setUser({
@@ -1378,6 +1416,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         course_id: input.courseId,
         title: input.title.trim(),
         position: input.position,
+        drip_mode: input.dripMode ?? 'none',
+        drip_offset_days: input.dripOffsetDays ?? 0,
+        drip_release_at: input.dripReleaseAt || null,
       };
       if (input.id) {
         const { error } = await supabase.from('modules').update(payload).eq('id', input.id);
@@ -1398,9 +1439,30 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         const exists = c.modules.some((m) => m.id === id);
         const modules = exists
           ? c.modules.map((m) =>
-              m.id === id ? { ...m, title: input.title.trim(), position: input.position } : m
+              m.id === id
+                ? {
+                    ...m,
+                    title: input.title.trim(),
+                    position: input.position,
+                    dripMode: input.dripMode ?? m.dripMode ?? 'none',
+                    dripOffsetDays: input.dripOffsetDays ?? m.dripOffsetDays ?? 0,
+                    dripReleaseAt: input.dripReleaseAt ?? m.dripReleaseAt,
+                  }
+                : m
             )
-          : [...c.modules, { id, courseId: input.courseId, title: input.title.trim(), position: input.position, lessons: [] }];
+          : [
+              ...c.modules,
+              {
+                id,
+                courseId: input.courseId,
+                title: input.title.trim(),
+                position: input.position,
+                dripMode: input.dripMode ?? 'none',
+                dripOffsetDays: input.dripOffsetDays ?? 0,
+                dripReleaseAt: input.dripReleaseAt,
+                lessons: [],
+              },
+            ];
         return { ...c, modules: modules.sort((a, b) => a.position - b.position) };
       })
     );
@@ -1858,17 +1920,38 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
   };
 
-  const submitAssignment = (lessonId: string, responseText: string) => {
+  const submitAssignment = async (lessonId: string, responseText: string) => {
+    const clean = responseText.trim();
+    if (!clean) return;
     setAssignments((prev) => ({
       ...prev,
       [lessonId]: {
         lessonId,
-        responseText: responseText.trim(),
+        responseText: clean,
         submittedAt: new Date().toISOString(),
         status: 'submitted',
       },
     }));
     awardPoints(75);
+
+    if (isSupabaseConfigured && supabase && user.id) {
+      const courseMatch = courses.find((c) =>
+        c.modules.some((m) => m.lessons.some((l) => l.id === lessonId))
+      );
+      if (courseMatch) {
+        await supabase.from('assignment_attempts').upsert(
+          {
+            user_id: user.id,
+            course_id: courseMatch.id,
+            lesson_id: lessonId,
+            response_text: clean,
+            status: 'submitted',
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id,lesson_id' }
+        );
+      }
+    }
   };
 
   const toggleAutomation = (ruleId: string) => {
@@ -1904,6 +1987,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         contacts,
         orders,
         entitlements,
+        enrollments,
         progress,
         integrations,
         commLogs,

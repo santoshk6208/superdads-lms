@@ -22,6 +22,7 @@ import { ProtectedAudioPlayer } from '../components/ProtectedAudioPlayer';
 import { ProtectedVimeoPlayer } from '../components/ProtectedVimeoPlayer';
 import { SdaHeader } from '../components/SdaHeader';
 import { useSda } from '../context/SdaContext';
+import { resolveLessonDrip } from '../lib/dripResolver';
 
 function extractYouTubeId(input?: string): string {
   if (!input) return '';
@@ -35,6 +36,7 @@ export function CirclePlayerPage() {
   const {
     user,
     courses,
+    enrollments,
     hasCourseAccess,
     getCourseProgress,
     progress,
@@ -63,7 +65,21 @@ export function CirclePlayerPage() {
     return null;
   }
 
-  const isDripLocked = Boolean(activeLesson.dripDay && activeLesson.dripDay > 0);
+  const activeModIdx = course.modules.findIndex((m) => m.id === activeLesson.moduleId);
+  const activeMod = activeModIdx >= 0 ? course.modules[activeModIdx] : course.modules[0];
+  const prevMod = activeModIdx > 0 ? course.modules[activeModIdx - 1] : undefined;
+  const courseEnrollment = enrollments.find((en) => en.courseId === course.id);
+  const dripDecision = activeMod
+    ? resolveLessonDrip({
+        lesson: activeLesson,
+        module: activeMod,
+        previousModule: prevMod,
+        progress,
+        dripAnchorAt: courseEnrollment?.dripAnchorAt,
+        userRole: user.role,
+      })
+    : { released: true, reasonCode: 'IMMEDIATE' as const };
+  const isDripLocked = !dripDecision.released;
   const canWatch = (unlocked || activeLesson.isPreview) && !isDripLocked;
   const currentIdx = allLessons.findIndex((l) => l.id === activeLesson.id);
   const nextLesson = currentIdx >= 0 ? allLessons[currentIdx + 1] : undefined;
@@ -283,11 +299,11 @@ export function CirclePlayerPage() {
             <div className="flex aspect-video flex-col items-center justify-center rounded-[22px] border border-[#e5e5ea] bg-white p-8 text-center">
               <Clock className="h-8 w-8 text-amber-600" />
               <h2 className="mt-3 text-xl font-semibold text-[#1d1d1f]">
-                Drip Schedule: Unlocks on Day {activeLesson.dripDay}
+                Section / Chapter Locked by Drip Schedule
               </h2>
               <p className="mt-1.5 max-w-md text-xs text-[#6e6e73]">
-                This mission unlocks automatically on Day {activeLesson.dripDay} of your cohort so
-                you can practice each ritual without overwhelm.
+                {dripDecision.message ||
+                  `This mission unlocks automatically according to your cohort schedule.`}
               </p>
             </div>
           ) : (

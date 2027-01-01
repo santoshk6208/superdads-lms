@@ -980,6 +980,84 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                   </div>
                 </div>
 
+                {/* Section 4-Mode Drip Bar */}
+                <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-white px-5 py-2 text-xs">
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-600">
+                    <Clock className="h-3.5 w-3.5 text-amber-600" />
+                    Section Release:
+                  </span>
+                  <select
+                    value={mod.dripMode ?? 'none'}
+                    onChange={async (e) => {
+                      const nextMode = e.target.value as
+                        | 'none'
+                        | 'previous_section'
+                        | 'enrollment_offset'
+                        | 'specific_date';
+                      await saveModule({
+                        id: mod.id,
+                        courseId: mod.courseId,
+                        title: mod.title,
+                        position: mod.position,
+                        dripMode: nextMode,
+                        dripOffsetDays: mod.dripOffsetDays ?? 0,
+                        dripReleaseAt: mod.dripReleaseAt,
+                      });
+                      onNotify(`Updated drip policy for "${mod.title}".`);
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800"
+                  >
+                    <option value="none">Immediate (No Drip)</option>
+                    <option value="previous_section">After Previous Section Completed</option>
+                    <option value="enrollment_offset">Days After Enrollment</option>
+                    <option value="specific_date">On Specific Date</option>
+                  </select>
+
+                  {mod.dripMode === 'enrollment_offset' && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        defaultValue={mod.dripOffsetDays ?? 0}
+                        onBlur={async (e) => {
+                          const days = Math.max(0, Number(e.target.value) || 0);
+                          await saveModule({
+                            id: mod.id,
+                            courseId: mod.courseId,
+                            title: mod.title,
+                            position: mod.position,
+                            dripMode: 'enrollment_offset',
+                            dripOffsetDays: days,
+                          });
+                          onNotify(`Section unlocks ${days} day(s) after enrollment.`);
+                        }}
+                        className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-xs"
+                      />
+                      <span className="text-slate-500">days after enrollment</span>
+                    </div>
+                  )}
+
+                  {mod.dripMode === 'specific_date' && (
+                    <input
+                      type="datetime-local"
+                      defaultValue={mod.dripReleaseAt ? mod.dripReleaseAt.slice(0, 16) : ''}
+                      onBlur={async (e) => {
+                        if (!e.target.value) return;
+                        await saveModule({
+                          id: mod.id,
+                          courseId: mod.courseId,
+                          title: mod.title,
+                          position: mod.position,
+                          dripMode: 'specific_date',
+                          dripReleaseAt: new Date(e.target.value).toISOString(),
+                        });
+                        onNotify('Section release date updated.');
+                      }}
+                      className="rounded-lg border border-slate-200 px-2 py-1 text-xs"
+                    />
+                  )}
+                </div>
+
                 <div className="divide-y divide-slate-100">
                   {mod.lessons.length === 0 ? (
                     <div className="px-5 py-4 text-xs text-slate-400">
