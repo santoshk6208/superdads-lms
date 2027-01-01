@@ -122,9 +122,9 @@ export function OfferCheckoutPage() {
   };
 
   // Step 1 Submit -> Save Lead immediately -> Move to Step 2 (or instant grant if Free)
-  const handleLeadSubmit = (e: FormEvent) => {
+  const handleLeadSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const contact = captureLead({
+    const contact = await captureLead({
       fullName,
       email,
       phone,
@@ -132,7 +132,7 @@ export function OfferCheckoutPage() {
       referredByCode: referredByCode || undefined,
     });
 
-    const order = createPendingOrder({
+    const order = await createPendingOrder({
       contactId: contact.id,
       offerId: offer.id,
       paymentPlanId: selectedPlan.id,
@@ -143,7 +143,7 @@ export function OfferCheckoutPage() {
     setActiveOrder(order);
 
     if (order.finalAmountInr === 0) {
-      const paid = confirmOrderAndGrantEntitlements(order.id);
+      const paid = await confirmOrderAndGrantEntitlements(order.id);
       if (paid) {
         setActiveOrder(paid);
         setStep(3);
@@ -156,9 +156,9 @@ export function OfferCheckoutPage() {
     setRazorpayOpen(true);
   };
 
-  const handleRazorpaySuccess = () => {
+  const handleRazorpaySuccess = async () => {
     if (!activeOrder) return;
-    const paid = confirmOrderAndGrantEntitlements(activeOrder.id);
+    const paid = await confirmOrderAndGrantEntitlements(activeOrder.id);
     if (paid) {
       setActiveOrder(paid);
       setRazorpayOpen(false);

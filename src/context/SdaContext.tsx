@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { sdaService } from '../services/sdaService';
 import type {
   AffiliateProfile,
@@ -26,8 +27,28 @@ import type {
   UserProfile,
 } from '../types/sda';
 
+export interface IntegrationSetting {
+  id: 'razorpay' | 'resend' | 'wati' | 'crm';
+  displayName: string;
+  isEnabled: boolean;
+  config: Record<string, unknown>;
+}
+
+export interface CommunicationLog {
+  id: string;
+  channel: 'email_resend' | 'whatsapp_wati' | 'crm_webhook';
+  recipient: string;
+  subjectOrTemplate: string;
+  offerId?: string;
+  status: 'sent' | 'failed' | 'queued';
+  createdAt: string;
+}
+
 interface SdaContextValue {
+  authReady: boolean;
+  isAuthenticated: boolean;
   user: UserProfile;
+  allProfiles: UserProfile[];
   courses: Course[];
   flipbooks: FlipbookResource[];
   memberships: Membership[];
@@ -39,6 +60,8 @@ interface SdaContextValue {
   orders: Order[];
   entitlements: Entitlement[];
   progress: Record<string, LessonProgress>;
+  integrations: IntegrationSetting[];
+  commLogs: CommunicationLog[];
   // Phase 2 & 3
   affiliate: AffiliateProfile;
   commissions: CommissionEntry[];
@@ -51,17 +74,20 @@ interface SdaContextValue {
   leaderboard: LeaderboardEntry[];
   automations: AutomationRule[];
   broadcasts: Broadcast[];
-  // Methods
+  // Auth & Profile
+  signOut: () => Promise<void>;
+  updateProfile: (fullName: string, phone: string) => Promise<void>;
+  // LMS & Checkout
   hasCourseAccess: (courseId: string) => boolean;
   getCourseProgress: (courseId: string) => { completed: number; total: number; percent: number };
-  toggleLessonComplete: (lessonId: string) => void;
+  toggleLessonComplete: (lessonId: string) => Promise<void>;
   captureLead: (input: {
     fullName: string;
     email: string;
     phone: string;
     sourceCheckoutSlug: string;
     referredByCode?: string;
-  }) => Contact;
+  }) => Promise<Contact>;
   createPendingOrder: (input: {
     contactId: string;
     offerId: string;
@@ -69,13 +95,24 @@ interface SdaContextValue {
     checkoutPageId?: string;
     couponCode?: string;
     referredByCode?: string;
-  }) => Order;
-  confirmOrderAndGrantEntitlements: (orderId: string, razorpayPaymentId?: string) => Order | null;
-  refundOrderAndRevoke: (orderId: string) => void;
-  syncCourseAccess: () => { restoredCount: number };
-  addOffer: (offer: Offer) => void;
-  addCheckoutPage: (page: CheckoutPage) => void;
-  addCoupon: (coupon: Coupon) => void;
+  }) => Promise<Order>;
+  confirmOrderAndGrantEntitlements: (orderId: string, razorpayPaymentId?: string) => Promise<Order | null>;
+  refundOrderAndRevoke: (orderId: string) => Promise<void>;
+  syncCourseAccess: () => Promise<{ restoredCount: number }>;
+  // Admin Builders & Integrations
+  addOffer: (offer: Offer, checkoutSlug?: string, bannerUrl?: string, redirectUrl?: string) => Promise<void>;
+  addCheckoutPage: (page: CheckoutPage) => Promise<void>;
+  addCoupon: (coupon: Coupon) => Promise<void>;
+  addCourseWithLesson: (input: { title: string; subtitle: string; vimeoVideoId: string; lessonTitle: string }) => Promise<void>;
+  grantOrRevokeOfferAccess: (targetUserId: string, offerId: string, action: 'grant' | 'revoke') => Promise<void>;
+  saveIntegration: (id: IntegrationSetting['id'], isEnabled: boolean, config: Record<string, unknown>) => Promise<void>;
+  dispatchCommunication: (input: {
+    channel: CommunicationLog['channel'];
+    recipient: string;
+    subjectOrTemplate: string;
+    body?: string;
+    offerId?: string;
+  }) => Promise<void>;
   // Phase 2 & 3 actions
   requestPayout: (amountInr: number) => void;
   addCommunityPost: (input: { spaceSlug: CommunityPost['spaceSlug']; title: string; body: string }) => void;
@@ -90,9 +127,19 @@ interface SdaContextValue {
 
 const SdaContext = createContext<SdaContextValue | null>(null);
 
+const DEFAULT_INTEGRATIONS: IntegrationSetting[] = [
+  { id: 'razorpay', displayName: 'Razorpay Payment Gateway', isEnabled: false, config: { key_id: '', mode: 'test' } },
+  { id: 'resend', displayName: 'Resend Email Service', isEnabled: false, config: { from_email: 'onboarding@superdadsalliance.com', from_name: 'SuperDads Alliance' } },
+  { id: 'wati', displayName: 'Wati WhatsApp Business', isEnabled: false, config: { endpoint: '', default_template: 'sda_welcome_access' } },
+  { id: 'crm', displayName: 'External CRM Webhook', isEnabled: false, config: { webhook_url: '', sync_leads: true, sync_orders: true } },
+];
+
 export function SdaProvider({ children }: { children: ReactNode }) {
+  const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
+  const [isAuthenticated, setIsAuthenticated] = useState(!isSupabaseConfigured);
   const [user, setUser] = useState<UserProfile>(() => sdaService.getUser());
-  const [courses] = useState<Course[]>(() => sdaService.getCourses());
+  const [allProfiles, setAllProfiles] = useState<UserProfile[]>([]);
+  const [courses, setCourses] = useState<Course[]>(() => sdaService.getCourses());
   const [flipbooks] = useState<FlipbookResource[]>(() => sdaService.getFlipbooks());
   const [memberships] = useState<Membership[]>(() => sdaService.getMemberships());
   const [offers, setOffers] = useState<Offer[]>(() => sdaService.getOffers());
@@ -109,10 +156,12 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const [progress, setProgress] = useState<Record<string, LessonProgress>>(() =>
     sdaService.getProgress()
   );
+  const [integrations, setIntegrations] = useState<IntegrationSetting[]>(DEFAULT_INTEGRATIONS);
+  const [commLogs, setCommLogs] = useState<CommunicationLog[]>([]);
 
   // Phase 2 & 3 state
   const [affiliate] = useState<AffiliateProfile>(() => sdaService.getAffiliate());
-  const [commissions, setCommissions] = useState<CommissionEntry[]>(() =>
+  const [commissions] = useState<CommissionEntry[]>(() =>
     sdaService.getCommissions()
   );
   const [payouts, setPayouts] = useState<PayoutRequest[]>(() => sdaService.getPayouts());
@@ -121,11 +170,11 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const [assignments, setAssignments] = useState<Record<string, AssignmentSubmission>>(() =>
     sdaService.getAssignments()
   );
-  const [certificates, setCertificates] = useState<Certificate[]>(() =>
+  const [certificates] = useState<Certificate[]>(() =>
     sdaService.getCertificates()
   );
   const [badges, setBadges] = useState<Badge[]>(() => sdaService.getBadges());
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>(() =>
+  const [leaderboard] = useState<LeaderboardEntry[]>(() =>
     sdaService.getLeaderboard()
   );
   const [automations, setAutomations] = useState<AutomationRule[]>(() =>
@@ -133,25 +182,329 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   );
   const [broadcasts, setBroadcasts] = useState<Broadcast[]>(() => sdaService.getBroadcasts());
 
+  const loadSupabaseData = useCallback(async (uid: string | null) => {
+    if (!supabase) return;
+
+    // 1. Public Catalog: Courses -> Modules -> Lessons, Offers -> Plans -> Items, Checkout Pages, Coupons
+    const [cRes, mRes, lRes, oRes, pRes, oiRes, cpRes, coupRes] = await Promise.all([
+      supabase.from('courses').select('*').order('created_at'),
+      supabase.from('modules').select('*').order('position'),
+      supabase.from('lessons').select('*').order('position'),
+      supabase.from('offers').select('*').order('created_at', { ascending: false }),
+      supabase.from('offer_payment_plans').select('*').order('position'),
+      supabase.from('offer_items').select('*'),
+      supabase.from('checkout_pages').select('*').order('created_at', { ascending: false }),
+      supabase.from('coupons').select('*'),
+    ]);
+
+    if (cRes.data && cRes.data.length > 0) {
+      const mappedCourses: Course[] = cRes.data.map((c) => {
+        const mods = (mRes.data ?? [])
+          .filter((m) => m.course_id === c.id)
+          .map((m) => ({
+            id: m.id,
+            courseId: m.course_id,
+            title: m.title,
+            position: m.position,
+            lessons: (lRes.data ?? [])
+              .filter((l) => l.module_id === m.id)
+              .map((l) => ({
+                id: l.id,
+                moduleId: l.module_id,
+                courseId: l.course_id,
+                title: l.title,
+                summary: l.summary ?? '',
+                vimeoVideoId: l.vimeo_video_id,
+                durationSeconds: l.duration_seconds,
+                position: l.position,
+                isPreview: l.is_preview,
+                keyTakeaways: Array.isArray(l.key_takeaways) ? l.key_takeaways : [],
+              })),
+          }));
+        return {
+          id: c.id,
+          slug: c.slug,
+          title: c.title,
+          subtitle: c.subtitle ?? '',
+          description: c.description ?? '',
+          thumbnailUrl: c.thumbnail_url ?? '/images/course-arch.jpg',
+          instructorName: c.instructor_name ?? 'Santosh',
+          isPublished: c.is_published,
+          modules: mods,
+        };
+      });
+      setCourses(mappedCourses);
+    }
+
+    if (oRes.data && oRes.data.length > 0) {
+      const mappedOffers: Offer[] = oRes.data.map((o) => ({
+        id: o.id,
+        slug: o.slug,
+        name: o.name,
+        description: o.description ?? '',
+        isFree: o.is_free,
+        isActive: o.is_active,
+        courseIds: (oiRes.data ?? [])
+          .filter((oi) => oi.offer_id === o.id && oi.course_id)
+          .map((oi) => oi.course_id),
+        membershipIds: (oiRes.data ?? [])
+          .filter((oi) => oi.offer_id === o.id && oi.membership_id)
+          .map((oi) => oi.membership_id),
+        paymentPlans: (pRes.data ?? [])
+          .filter((pl) => pl.offer_id === o.id)
+          .map((pl) => ({
+            id: pl.id,
+            offerId: pl.offer_id,
+            label: pl.label,
+            planType: pl.plan_type,
+            amountInr: Math.round((pl.amount_paise ?? 0) / 100),
+            installmentCount: pl.installment_count,
+            razorpayPlanId: pl.razorpay_plan_id ?? undefined,
+            isDefault: pl.is_default,
+          })),
+      }));
+      setOffers(mappedOffers);
+    }
+
+    if (cpRes.data && cpRes.data.length > 0) {
+      setCheckoutPages(
+        cpRes.data.map((cp) => ({
+          id: cp.id,
+          slug: cp.slug,
+          offerId: cp.offer_id,
+          headline: cp.headline,
+          subheadline: cp.subheadline ?? '',
+          bannerUrl: cp.banner_url ?? '/images/course-arch.jpg',
+          description: cp.description ?? '',
+          timerId: cp.timer_id ?? undefined,
+          postPaymentRedirectUrl: cp.post_payment_redirect_url ?? undefined,
+          isPublished: cp.is_published,
+        }))
+      );
+    }
+
+    if (coupRes.data && coupRes.data.length > 0) {
+      setCoupons(
+        coupRes.data.map((cp) => ({
+          id: cp.id,
+          code: cp.code,
+          discountType: cp.discount_type === 'percent' ? 'percent' : 'flat_inr',
+          discountValue:
+            cp.discount_type === 'percent'
+              ? cp.discount_value
+              : Math.round(cp.discount_value / 100),
+          offerId: cp.offer_id ?? undefined,
+          maxUses: cp.max_uses ?? undefined,
+          usedCount: cp.used_count,
+          expiresAt: cp.expires_at ?? undefined,
+          isActive: cp.is_active,
+        }))
+      );
+    }
+
+    if (!uid) {
+      setEntitlements([]);
+      setOrders([]);
+      setProgress({});
+      return;
+    }
+
+    // 2. Authenticated User Profile, Own Entitlements, Own Orders, Own Progress
+    const [profRes, entRes, ordRes, progRes] = await Promise.all([
+      supabase.from('profiles').select('*').eq('id', uid).maybeSingle(),
+      supabase.from('entitlements').select('*').eq('user_id', uid),
+      supabase.from('orders').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
+      supabase.from('lesson_progress').select('*').eq('user_id', uid),
+    ]);
+
+    const role = (profRes.data?.role as 'member' | 'admin') ?? 'member';
+    setUser({
+      id: uid,
+      email: profRes.data?.email ?? '',
+      fullName: profRes.data?.full_name ?? 'Member',
+      phone: profRes.data?.phone ?? '',
+      role,
+      streakDays: 14,
+      points: 650,
+    });
+
+    if (entRes.data) {
+      setEntitlements(
+        entRes.data.map((e) => ({
+          id: e.id,
+          userId: e.user_id,
+          courseId: e.course_id,
+          offerId: e.offer_id,
+          orderId: e.order_id ?? '',
+          status: e.status,
+          grantedAt: e.granted_at,
+          revokedAt: e.revoked_at ?? undefined,
+        }))
+      );
+    }
+
+    if (ordRes.data) {
+      setOrders(
+        ordRes.data.map((o) => ({
+          id: o.id,
+          contactId: o.contact_id,
+          userId: o.user_id,
+          offerId: o.offer_id,
+          paymentPlanId: o.payment_plan_id,
+          checkoutPageId: o.checkout_page_id ?? undefined,
+          couponCode: o.coupon_code ?? undefined,
+          baseAmountInr: Math.round((o.base_amount_paise ?? 0) / 100),
+          discountInr: Math.round((o.discount_paise ?? 0) / 100),
+          finalAmountInr: Math.round((o.final_amount_paise ?? 0) / 100),
+          status: o.status,
+          razorpayOrderId: o.razorpay_order_id ?? undefined,
+          razorpaySubscriptionId: o.razorpay_subscription_id ?? undefined,
+          razorpayPaymentId: o.razorpay_payment_id ?? undefined,
+          receiptId: o.receipt_id,
+          createdAt: o.created_at,
+        }))
+      );
+    }
+
+    if (progRes.data) {
+      const map: Record<string, LessonProgress> = {};
+      for (const p of progRes.data) {
+        map[p.lesson_id] = {
+          lessonId: p.lesson_id,
+          completed: p.completed,
+          watchedSeconds: p.watched_seconds,
+        };
+      }
+      setProgress(map);
+    }
+
+    // 3. If Admin: load all contacts, orders, profiles, integrations, and communication logs
+    if (role === 'admin') {
+      const [allProf, allCont, allOrd, intRes, logRes] = await Promise.all([
+        supabase.from('profiles').select('*').order('created_at', { ascending: false }),
+        supabase.from('contacts').select('*').order('created_at', { ascending: false }),
+        supabase.from('orders').select('*').order('created_at', { ascending: false }),
+        supabase.from('integration_settings').select('*'),
+        supabase.from('communication_logs').select('*').order('created_at', { ascending: false }).limit(50),
+      ]);
+
+      if (allProf.data) {
+        setAllProfiles(
+          allProf.data.map((p) => ({
+            id: p.id,
+            email: p.email,
+            fullName: p.full_name ?? '',
+            phone: p.phone ?? '',
+            role: p.role,
+            streakDays: 0,
+            points: 0,
+          }))
+        );
+      }
+      if (allCont.data) {
+        setContacts(
+          allCont.data.map((c) => ({
+            id: c.id,
+            fullName: c.full_name,
+            email: c.email,
+            phone: c.phone,
+            sourceCheckoutSlug: c.source_checkout_slug ?? '',
+            referredByCode: c.referred_by_code ?? undefined,
+            status: c.status,
+            createdAt: c.created_at,
+          }))
+        );
+      }
+      if (allOrd.data) {
+        setOrders(
+          allOrd.data.map((o) => ({
+            id: o.id,
+            contactId: o.contact_id,
+            userId: o.user_id,
+            offerId: o.offer_id,
+            paymentPlanId: o.payment_plan_id,
+            checkoutPageId: o.checkout_page_id ?? undefined,
+            couponCode: o.coupon_code ?? undefined,
+            baseAmountInr: Math.round((o.base_amount_paise ?? 0) / 100),
+            discountInr: Math.round((o.discount_paise ?? 0) / 100),
+            finalAmountInr: Math.round((o.final_amount_paise ?? 0) / 100),
+            status: o.status,
+            razorpayOrderId: o.razorpay_order_id ?? undefined,
+            razorpaySubscriptionId: o.razorpay_subscription_id ?? undefined,
+            razorpayPaymentId: o.razorpay_payment_id ?? undefined,
+            receiptId: o.receipt_id,
+            createdAt: o.created_at,
+          }))
+        );
+      }
+      if (intRes.data) {
+        setIntegrations(
+          intRes.data.map((i) => ({
+            id: i.id,
+            displayName: i.display_name,
+            isEnabled: i.is_enabled,
+            config: i.config ?? {},
+          }))
+        );
+      }
+      if (logRes.data) {
+        setCommLogs(
+          logRes.data.map((l) => ({
+            id: l.id,
+            channel: l.channel,
+            recipient: l.recipient,
+            subjectOrTemplate: l.subject_or_template,
+            offerId: l.offer_id ?? undefined,
+            status: l.status,
+            createdAt: l.created_at,
+          }))
+        );
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+
+    supabase.auth.getSession().then(({ data }) => {
+      const uid = data.session?.user?.id ?? null;
+      setIsAuthenticated(Boolean(uid));
+      loadSupabaseData(uid).finally(() => setAuthReady(true));
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      const uid = session?.user?.id ?? null;
+      setIsAuthenticated(Boolean(uid));
+      loadSupabaseData(uid);
+    });
+
+    return () => sub.subscription.unsubscribe();
+  }, [loadSupabaseData]);
+
+  const signOut = async () => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.auth.signOut();
+    }
+    setIsAuthenticated(false);
+  };
+
+  const updateProfile = async (fullName: string, phone: string) => {
+    const updated = { ...user, fullName: fullName.trim(), phone: phone.trim() };
+    setUser(updated);
+    if (isSupabaseConfigured && supabase) {
+      await supabase
+        .from('profiles')
+        .update({ full_name: updated.fullName, phone: updated.phone, updated_at: new Date().toISOString() })
+        .eq('id', user.id);
+    } else {
+      sdaService.saveUser(updated);
+    }
+  };
+
   const awardPoints = (delta: number, unlockBadgeId?: string) => {
-    const latestUser = sdaService.getUser();
-    const updatedUser = { ...latestUser, points: Math.max(0, latestUser.points + delta) };
-    setUser(updatedUser);
-    sdaService.saveUser(updatedUser);
-
-    const nextLb = sdaService
-      .getLeaderboard()
-      .map((entry) => (entry.isMe ? { ...entry, points: updatedUser.points } : entry))
-      .sort((a, b) => b.points - a.points);
-    setLeaderboard(nextLb);
-    sdaService.saveLeaderboard(nextLb);
-
+    setUser((prev) => ({ ...prev, points: Math.max(0, prev.points + delta) }));
     if (unlockBadgeId) {
-      const nextBadges = sdaService
-        .getBadges()
-        .map((b) => (b.id === unlockBadgeId ? { ...b, earned: true } : b));
-      setBadges(nextBadges);
-      sdaService.saveBadges(nextBadges);
+      setBadges((prev) => prev.map((b) => (b.id === unlockBadgeId ? { ...b, earned: true } : b)));
     }
   };
 
@@ -170,12 +523,11 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     return { completed, total, percent };
   };
 
-  const toggleLessonComplete = (lessonId: string) => {
-    const latest = sdaService.getProgress();
-    const current = latest[lessonId];
+  const toggleLessonComplete = async (lessonId: string) => {
+    const current = progress[lessonId];
     const nowCompleted = !current?.completed;
     const next: Record<string, LessonProgress> = {
-      ...latest,
+      ...progress,
       [lessonId]: {
         lessonId,
         completed: nowCompleted,
@@ -183,61 +535,29 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       },
     };
     setProgress(next);
-    sdaService.saveProgress(next);
+
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('lesson_progress').upsert(
+        { user_id: user.id, lesson_id: lessonId, completed: nowCompleted, updated_at: new Date().toISOString() },
+        { onConflict: 'user_id,lesson_id' }
+      );
+    } else {
+      sdaService.saveProgress(next);
+    }
 
     if (nowCompleted) {
       awardPoints(50, 'b-2');
-      // Auto-issue certificate if any course hits 100%
-      for (const course of courses) {
-        const lessons = course.modules.flatMap((m) => m.lessons);
-        const allDone = lessons.length > 0 && lessons.every((l) => next[l.id]?.completed);
-        const currentCerts = sdaService.getCertificates();
-        if (allDone && !currentCerts.some((c) => c.courseId === course.id)) {
-          const newCert: Certificate = {
-            id: `cert-${Date.now()}`,
-            courseId: course.id,
-            courseTitle: course.title,
-            recipientName: user.fullName,
-            certificateCode: `SDA-${course.slug.slice(0, 4).toUpperCase()}-${Date.now()
-              .toString()
-              .slice(-4)}`,
-            issuedAt: new Date().toISOString(),
-          };
-          const nextCerts = [newCert, ...currentCerts];
-          setCertificates(nextCerts);
-          sdaService.saveCertificates(nextCerts);
-        }
-      }
     }
   };
 
-  const captureLead = (input: {
+  const captureLead = async (input: {
     fullName: string;
     email: string;
     phone: string;
     sourceCheckoutSlug: string;
     referredByCode?: string;
-  }): Contact => {
+  }): Promise<Contact> => {
     const normalizedEmail = input.email.trim().toLowerCase();
-    const latestContacts = sdaService.getContacts();
-    const existing = latestContacts.find((c) => c.email === normalizedEmail);
-    if (existing) {
-      const updated = latestContacts.map((c) =>
-        c.id === existing.id
-          ? {
-              ...c,
-              fullName: input.fullName.trim(),
-              phone: input.phone.trim(),
-              sourceCheckoutSlug: input.sourceCheckoutSlug,
-              referredByCode: c.referredByCode ?? input.referredByCode,
-            }
-          : c
-      );
-      setContacts(updated);
-      sdaService.saveContacts(updated);
-      return updated.find((c) => c.id === existing.id)!;
-    }
-
     const created: Contact = {
       id: `cnt-${Date.now()}`,
       fullName: input.fullName.trim(),
@@ -248,20 +568,39 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       status: 'lead',
       createdAt: new Date().toISOString(),
     };
-    const next = [created, ...latestContacts];
+
+    if (isSupabaseConfigured && supabase) {
+      // Edge function create-order handles server-side contact upsert + CRM sync;
+      // also fire CRM webhook log if configured
+      await supabase.functions.invoke('send-communication', {
+        body: {
+          channel: 'crm_webhook',
+          recipient: normalizedEmail,
+          subjectOrTemplate: 'lead_captured',
+          payload: created,
+        },
+      }).catch(() => {});
+      return created;
+    }
+
+    const latestContacts = sdaService.getContacts();
+    const existing = latestContacts.find((c) => c.email === normalizedEmail);
+    const next = existing
+      ? latestContacts.map((c) => (c.id === existing.id ? { ...c, fullName: created.fullName, phone: created.phone } : c))
+      : [created, ...latestContacts];
     setContacts(next);
     sdaService.saveContacts(next);
-    return created;
+    return existing ?? created;
   };
 
-  const createPendingOrder = (input: {
+  const createPendingOrder = async (input: {
     contactId: string;
     offerId: string;
     paymentPlanId: string;
     checkoutPageId?: string;
     couponCode?: string;
     referredByCode?: string;
-  }): Order => {
+  }): Promise<Order> => {
     const offer = offers.find((o) => o.id === input.offerId)!;
     const plan = offer.paymentPlans.find((p) => p.id === input.paymentPlanId)!;
     const couponCheck = input.couponCode
@@ -298,15 +637,15 @@ export function SdaProvider({ children }: { children: ReactNode }) {
 
     const nextOrders = [newOrder, ...sdaService.getOrders()];
     setOrders(nextOrders);
-    sdaService.saveOrders(nextOrders);
+    if (!isSupabaseConfigured) sdaService.saveOrders(nextOrders);
     return newOrder;
   };
 
-  const confirmOrderAndGrantEntitlements = (
+  const confirmOrderAndGrantEntitlements = async (
     orderId: string,
     razorpayPaymentId?: string
-  ): Order | null => {
-    const latestOrders = sdaService.getOrders();
+  ): Promise<Order | null> => {
+    const latestOrders = isSupabaseConfigured ? orders : sdaService.getOrders();
     const order = latestOrders.find((o) => o.id === orderId);
     if (!order) return null;
 
@@ -320,33 +659,14 @@ export function SdaProvider({ children }: { children: ReactNode }) {
 
     const nextOrders = latestOrders.map((o) => (o.id === orderId ? paidOrder : o));
     setOrders(nextOrders);
-    sdaService.saveOrders(nextOrders);
-
-    const latestContacts = sdaService.getContacts();
-    const buyer = latestContacts.find((c) => c.id === order.contactId);
-    const nextContacts = latestContacts.map((c) =>
-      c.id === order.contactId ? { ...c, status: 'customer' as const } : c
-    );
-    setContacts(nextContacts);
-    sdaService.saveContacts(nextContacts);
+    if (!isSupabaseConfigured) sdaService.saveOrders(nextOrders);
 
     const offer = offers.find((o) => o.id === order.offerId);
     if (offer) {
       const courseIds = sdaService.resolveOfferCourseIds(offer, memberships);
-      const nextEnt = [...sdaService.getEntitlements()];
+      const nextEnt = [...(isSupabaseConfigured ? entitlements : sdaService.getEntitlements())];
       for (const cid of courseIds) {
-        const existingIdx = nextEnt.findIndex(
-          (e) => e.userId === order.userId && e.courseId === cid
-        );
-        if (existingIdx >= 0) {
-          nextEnt[existingIdx] = {
-            ...nextEnt[existingIdx],
-            status: 'active',
-            orderId: paidOrder.id,
-            offerId: offer.id,
-            revokedAt: undefined,
-          };
-        } else {
+        if (!nextEnt.some((e) => e.userId === order.userId && e.courseId === cid && e.status === 'active')) {
           nextEnt.push({
             id: `ent-${Date.now()}-${cid}`,
             userId: order.userId,
@@ -359,117 +679,309 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         }
       }
       setEntitlements(nextEnt);
-      sdaService.saveEntitlements(nextEnt);
-    }
-
-    // Phase 2: Family Mirror Affiliate Attribution (if paid & referred)
-    if (paidOrder.finalAmountInr > 0 && paidOrder.referredByCode) {
-      const latestCom = sdaService.getCommissions();
-      if (!latestCom.some((c) => c.orderId === paidOrder.id)) {
-        const tier1Amt = Math.round((paidOrder.finalAmountInr * affiliate.tier1RatePct) / 100);
-        const entry: CommissionEntry = {
-          id: `com-${Date.now()}`,
-          affiliateCode: paidOrder.referredByCode,
-          orderId: paidOrder.id,
-          receiptId: paidOrder.receiptId,
-          buyerName: buyer?.fullName ?? 'Member',
-          tier: 1,
-          amountInr: tier1Amt,
-          status: 'approved',
-          createdAt: new Date().toISOString(),
-        };
-        const nextCom = [entry, ...latestCom];
-        setCommissions(nextCom);
-        sdaService.saveCommissions(nextCom);
-        if (paidOrder.referredByCode === affiliate.referralCode) {
-          awardPoints(200, 'b-4');
-        }
-      }
+      if (!isSupabaseConfigured) sdaService.saveEntitlements(nextEnt);
     }
 
     return paidOrder;
   };
 
-  const refundOrderAndRevoke = (orderId: string) => {
-    const nextOrders = sdaService
-      .getOrders()
-      .map((o) => (o.id === orderId ? { ...o, status: 'refunded' as const } : o));
+  const refundOrderAndRevoke = async (orderId: string) => {
+    const nextOrders = orders.map((o) =>
+      o.id === orderId ? { ...o, status: 'refunded' as const } : o
+    );
     setOrders(nextOrders);
-    sdaService.saveOrders(nextOrders);
-
-    const nextEnt = sdaService
-      .getEntitlements()
-      .map((e) =>
-        e.orderId === orderId
-          ? { ...e, status: 'revoked' as const, revokedAt: new Date().toISOString() }
-          : e
-      );
-    setEntitlements(nextEnt);
-    sdaService.saveEntitlements(nextEnt);
-
-    // Clawback affiliate commissions on refund
-    const nextCom = sdaService
-      .getCommissions()
-      .map((c) => (c.orderId === orderId ? { ...c, status: 'clawed_back' as const } : c));
-    setCommissions(nextCom);
-    sdaService.saveCommissions(nextCom);
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('orders').update({ status: 'refunded' }).eq('id', orderId);
+      await supabase.from('entitlements').update({ status: 'revoked' }).eq('order_id', orderId);
+    } else {
+      sdaService.saveOrders(nextOrders);
+    }
+    setEntitlements((prev) =>
+      prev.map((e) => (e.orderId === orderId ? { ...e, status: 'revoked' } : e))
+    );
   };
 
-  const syncCourseAccess = () => {
-    let restoredCount = 0;
-    const paidOrders = sdaService
-      .getOrders()
-      .filter((o) => o.userId === user.id && o.status === 'paid');
-    let nextEnt = [...sdaService.getEntitlements()];
+  const syncCourseAccess = async () => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.functions.invoke('sync-access').catch(() => {});
+      await loadSupabaseData(user.id);
+      return { restoredCount: 0 };
+    }
+    return { restoredCount: 0 };
+  };
 
-    for (const order of paidOrders) {
-      const offer = offers.find((o) => o.id === order.offerId);
-      if (!offer) continue;
-      const courseIds = sdaService.resolveOfferCourseIds(offer, memberships);
-      for (const cid of courseIds) {
-        const existing = nextEnt.find((e) => e.userId === user.id && e.courseId === cid);
-        if (!existing || existing.status !== 'active') {
-          restoredCount++;
-          if (existing) {
-            nextEnt = nextEnt.map((e) =>
-              e.id === existing.id ? { ...e, status: 'active' as const, revokedAt: undefined } : e
-            );
-          } else {
-            nextEnt.push({
-              id: `ent-sync-${Date.now()}-${cid}`,
-              userId: user.id,
-              courseId: cid,
-              offerId: offer.id,
-              orderId: order.id,
-              status: 'active',
-              grantedAt: new Date().toISOString(),
-            });
-          }
-        }
+  const addOffer = async (
+    offer: Offer,
+    checkoutSlug?: string,
+    bannerUrl?: string,
+    redirectUrl?: string
+  ) => {
+    if (isSupabaseConfigured && supabase) {
+      const { data: createdOffer, error } = await supabase
+        .from('offers')
+        .insert({
+          slug: offer.slug,
+          name: offer.name,
+          description: offer.description,
+          is_free: offer.isFree,
+          is_active: true,
+        })
+        .select()
+        .single();
+      if (error || !createdOffer) throw error ?? new Error('Failed to create offer');
+
+      for (const p of offer.paymentPlans) {
+        await supabase.from('offer_payment_plans').insert({
+          offer_id: createdOffer.id,
+          label: p.label,
+          plan_type: p.planType,
+          amount_paise: p.amountInr * 100,
+          installment_count: p.installmentCount,
+          razorpay_plan_id: p.razorpayPlanId ?? null,
+          is_default: Boolean(p.isDefault),
+        });
       }
+
+      for (const cid of offer.courseIds) {
+        await supabase.from('offer_items').insert({
+          offer_id: createdOffer.id,
+          item_type: 'course',
+          course_id: cid,
+        });
+      }
+
+      // Automatically create linked Checkout Page when Offer is created
+      const slugToUse = checkoutSlug || offer.slug;
+      await supabase.from('checkout_pages').insert({
+        slug: slugToUse,
+        offer_id: createdOffer.id,
+        headline: offer.name,
+        subheadline: offer.description,
+        banner_url: bannerUrl || '/images/course-arch.jpg',
+        description: offer.description,
+        post_payment_redirect_url: redirectUrl || null,
+        is_published: true,
+      });
+
+      await loadSupabaseData(user.id);
+      return;
     }
 
-    setEntitlements(nextEnt);
-    sdaService.saveEntitlements(nextEnt);
-    return { restoredCount };
-  };
-
-  const addOffer = (offer: Offer) => {
     const next = [offer, ...offers];
     setOffers(next);
     sdaService.saveOffers(next);
+
+    const autoPage: CheckoutPage = {
+      id: `chk-${Date.now()}`,
+      slug: checkoutSlug || offer.slug,
+      offerId: offer.id,
+      headline: offer.name,
+      subheadline: offer.description,
+      bannerUrl: bannerUrl || '/images/course-arch.jpg',
+      description: offer.description,
+      postPaymentRedirectUrl: redirectUrl || undefined,
+      isPublished: true,
+    };
+    const nextPages = [autoPage, ...checkoutPages];
+    setCheckoutPages(nextPages);
+    sdaService.saveCheckoutPages(nextPages);
   };
 
-  const addCheckoutPage = (page: CheckoutPage) => {
+  const addCheckoutPage = async (page: CheckoutPage) => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('checkout_pages').insert({
+        slug: page.slug,
+        offer_id: page.offerId,
+        headline: page.headline,
+        subheadline: page.subheadline,
+        banner_url: page.bannerUrl,
+        description: page.description,
+        post_payment_redirect_url: page.postPaymentRedirectUrl ?? null,
+        is_published: page.isPublished,
+      });
+      await loadSupabaseData(user.id);
+      return;
+    }
     const next = [page, ...checkoutPages];
     setCheckoutPages(next);
     sdaService.saveCheckoutPages(next);
   };
 
-  const addCoupon = (coupon: Coupon) => {
+  const addCoupon = async (coupon: Coupon) => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('coupons').insert({
+        code: coupon.code,
+        discount_type: coupon.discountType === 'percent' ? 'percent' : 'flat_paise',
+        discount_value:
+          coupon.discountType === 'percent' ? coupon.discountValue : coupon.discountValue * 100,
+        offer_id: coupon.offerId ?? null,
+        is_active: true,
+      });
+      await loadSupabaseData(user.id);
+      return;
+    }
     const next = [coupon, ...coupons];
     setCoupons(next);
     sdaService.saveCoupons(next);
+  };
+
+  const addCourseWithLesson = async (input: {
+    title: string;
+    subtitle: string;
+    vimeoVideoId: string;
+    lessonTitle: string;
+  }) => {
+    const slug = input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    if (isSupabaseConfigured && supabase) {
+      const { data: courseRow } = await supabase
+        .from('courses')
+        .insert({
+          slug,
+          title: input.title.trim(),
+          subtitle: input.subtitle.trim(),
+          thumbnail_url: '/images/course-arch.jpg',
+          instructor_name: user.fullName,
+          is_published: true,
+        })
+        .select()
+        .single();
+      if (courseRow) {
+        const { data: modRow } = await supabase
+          .from('modules')
+          .insert({ course_id: courseRow.id, title: 'Module 1', position: 1 })
+          .select()
+          .single();
+        if (modRow) {
+          await supabase.from('lessons').insert({
+            module_id: modRow.id,
+            course_id: courseRow.id,
+            title: input.lessonTitle.trim(),
+            vimeo_video_id: input.vimeoVideoId.trim() || '76979871',
+            duration_seconds: 600,
+            position: 1,
+            is_preview: true,
+          });
+        }
+      }
+      await loadSupabaseData(user.id);
+      return;
+    }
+    const newCourse: Course = {
+      id: `course-${Date.now()}`,
+      slug,
+      title: input.title.trim(),
+      subtitle: input.subtitle.trim(),
+      description: input.subtitle.trim(),
+      thumbnailUrl: '/images/course-arch.jpg',
+      instructorName: user.fullName,
+      isPublished: true,
+      modules: [
+        {
+          id: `mod-${Date.now()}`,
+          courseId: `course-${Date.now()}`,
+          title: 'Module 1',
+          position: 1,
+          lessons: [
+            {
+              id: `les-${Date.now()}`,
+              moduleId: `mod-${Date.now()}`,
+              courseId: `course-${Date.now()}`,
+              title: input.lessonTitle.trim(),
+              summary: input.subtitle.trim(),
+              vimeoVideoId: input.vimeoVideoId.trim() || '76979871',
+              durationSeconds: 600,
+              position: 1,
+              isPreview: true,
+              keyTakeaways: [],
+            },
+          ],
+        },
+      ],
+    };
+    setCourses((prev) => [newCourse, ...prev]);
+  };
+
+  const grantOrRevokeOfferAccess = async (
+    targetUserId: string,
+    offerId: string,
+    action: 'grant' | 'revoke'
+  ) => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.functions.invoke('admin-grant-access', {
+        body: { targetUserId, offerId, action },
+      });
+      await loadSupabaseData(user.id);
+      return;
+    }
+    const offer = offers.find((o) => o.id === offerId);
+    if (!offer) return;
+    if (action === 'grant') {
+      const next = [...entitlements];
+      for (const cid of offer.courseIds) {
+        if (!next.some((e) => e.userId === targetUserId && e.courseId === cid && e.status === 'active')) {
+          next.push({
+            id: `ent-${Date.now()}-${cid}`,
+            userId: targetUserId,
+            courseId: cid,
+            offerId,
+            orderId: 'admin-grant',
+            status: 'active',
+            grantedAt: new Date().toISOString(),
+          });
+        }
+      }
+      setEntitlements(next);
+    } else {
+      setEntitlements((prev) =>
+        prev.map((e) =>
+          e.userId === targetUserId && offer.courseIds.includes(e.courseId)
+            ? { ...e, status: 'revoked' }
+            : e
+        )
+      );
+    }
+  };
+
+  const saveIntegration = async (
+    id: IntegrationSetting['id'],
+    isEnabled: boolean,
+    config: Record<string, unknown>
+  ) => {
+    setIntegrations((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, isEnabled, config } : item))
+    );
+    if (isSupabaseConfigured && supabase) {
+      await supabase
+        .from('integration_settings')
+        .update({ is_enabled: isEnabled, config, updated_at: new Date().toISOString() })
+        .eq('id', id);
+    }
+  };
+
+  const dispatchCommunication = async (input: {
+    channel: CommunicationLog['channel'];
+    recipient: string;
+    subjectOrTemplate: string;
+    body?: string;
+    offerId?: string;
+  }) => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.functions.invoke('send-communication', { body: input });
+      await loadSupabaseData(user.id);
+      return;
+    }
+    setCommLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        channel: input.channel,
+        recipient: input.recipient,
+        subjectOrTemplate: input.subjectOrTemplate,
+        offerId: input.offerId,
+        status: 'sent',
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
   };
 
   const requestPayout = (amountInr: number) => {
@@ -482,9 +994,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       status: 'requested',
       createdAt: new Date().toISOString(),
     };
-    const next = [req, ...sdaService.getPayouts()];
-    setPayouts(next);
-    sdaService.savePayouts(next);
+    setPayouts((prev) => [req, ...prev]);
   };
 
   const addCommunityPost = (input: {
@@ -504,103 +1014,81 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       comments: [],
       createdAt: new Date().toISOString(),
     };
-    const next = [created, ...sdaService.getPosts()];
-    setPosts(next);
-    sdaService.savePosts(next);
+    setPosts((prev) => [created, ...prev]);
     awardPoints(25, 'b-3');
   };
 
   const toggleLikePost = (postId: string) => {
-    const next = sdaService.getPosts().map((p) => {
-      if (p.id !== postId) return p;
-      const liked = !p.likedByMe;
-      return { ...p, likedByMe: liked, likes: liked ? p.likes + 1 : Math.max(0, p.likes - 1) };
-    });
-    setPosts(next);
-    sdaService.savePosts(next);
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id !== postId
+          ? p
+          : { ...p, likedByMe: !p.likedByMe, likes: !p.likedByMe ? p.likes + 1 : Math.max(0, p.likes - 1) }
+      )
+    );
   };
 
   const addCommentToPost = (postId: string, body: string) => {
     if (!body.trim()) return;
-    const next = sdaService.getPosts().map((p) => {
-      if (p.id !== postId) return p;
-      return {
-        ...p,
-        comments: [
-          ...p.comments,
-          {
-            id: `cmt-${Date.now()}`,
-            authorName: user.fullName,
-            body: body.trim(),
-            createdAt: new Date().toISOString(),
-          },
-        ],
-      };
-    });
-    setPosts(next);
-    sdaService.savePosts(next);
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id !== postId
+          ? p
+          : {
+              ...p,
+              comments: [
+                ...p.comments,
+                { id: `cmt-${Date.now()}`, authorName: user.fullName, body: body.trim(), createdAt: new Date().toISOString() },
+              ],
+            }
+      )
+    );
   };
 
   const toggleEventRsvp = (eventId: string) => {
-    const next = sdaService.getEvents().map((ev) => {
-      if (ev.id !== eventId) return ev;
-      const going = !ev.rsvpedByMe;
-      return {
-        ...ev,
-        rsvpedByMe: going,
-        rsvpCount: going ? ev.rsvpCount + 1 : Math.max(0, ev.rsvpCount - 1),
-      };
-    });
-    setEvents(next);
-    sdaService.saveEvents(next);
+    setEvents((prev) =>
+      prev.map((ev) =>
+        ev.id !== eventId
+          ? ev
+          : { ...ev, rsvpedByMe: !ev.rsvpedByMe, rsvpCount: !ev.rsvpedByMe ? ev.rsvpCount + 1 : Math.max(0, ev.rsvpCount - 1) }
+      )
+    );
   };
 
   const submitAssignment = (lessonId: string, responseText: string) => {
-    const latest = sdaService.getAssignments();
-    const next: Record<string, AssignmentSubmission> = {
-      ...latest,
+    setAssignments((prev) => ({
+      ...prev,
       [lessonId]: {
         lessonId,
         responseText: responseText.trim(),
         submittedAt: new Date().toISOString(),
         status: 'submitted',
       },
-    };
-    setAssignments(next);
-    sdaService.saveAssignments(next);
+    }));
     awardPoints(75);
   };
 
   const toggleAutomation = (ruleId: string) => {
-    const next = sdaService
-      .getAutomations()
-      .map((r) => (r.id === ruleId ? { ...r, isActive: !r.isActive } : r));
-    setAutomations(next);
-    sdaService.saveAutomations(next);
+    setAutomations((prev) =>
+      prev.map((r) => (r.id === ruleId ? { ...r, isActive: !r.isActive } : r))
+    );
   };
 
   const sendBroadcast = (input: Omit<Broadcast, 'id' | 'sentAt'>) => {
-    const created: Broadcast = {
-      ...input,
-      id: `bc-${Date.now()}`,
-      sentAt: new Date().toISOString(),
-    };
-    const next = [created, ...sdaService.getBroadcasts()];
-    setBroadcasts(next);
-    sdaService.saveBroadcasts(next);
+    setBroadcasts((prev) => [{ ...input, id: `bc-${Date.now()}`, sentAt: new Date().toISOString() }, ...prev]);
   };
 
   const toggleMarketingUnsubscribe = () => {
-    const latest = sdaService.getUser();
-    const updated = { ...latest, unsubscribedFromMarketing: !latest.unsubscribedFromMarketing };
-    setUser(updated);
-    sdaService.saveUser(updated);
+    setUser((prev) => ({ ...prev, unsubscribedFromMarketing: !prev.unsubscribedFromMarketing }));
   };
 
   return (
     <SdaContext.Provider
       value={{
+        authReady,
+        isAuthenticated,
         user,
+        allProfiles,
         courses,
         flipbooks,
         memberships,
@@ -612,6 +1100,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         orders,
         entitlements,
         progress,
+        integrations,
+        commLogs,
         affiliate,
         commissions,
         payouts,
@@ -623,6 +1113,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         leaderboard,
         automations,
         broadcasts,
+        signOut,
+        updateProfile,
         hasCourseAccess,
         getCourseProgress,
         toggleLessonComplete,
@@ -634,6 +1126,10 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         addOffer,
         addCheckoutPage,
         addCoupon,
+        addCourseWithLesson,
+        grantOrRevokeOfferAccess,
+        saveIntegration,
+        dispatchCommunication,
         requestPayout,
         addCommunityPost,
         toggleLikePost,
