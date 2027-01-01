@@ -30,28 +30,23 @@ Deno.serve(async (req) => {
 
     const { courseId, s3Key, mediaType } = await req.json();
 
-    // Check entitlement or admin role
-    const { data: prof } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', userRes.user.id)
-      .single();
+    const { data: accessRows, error: accessErr } = await supabase.rpc('resolve_course_access', {
+      p_user_id: userRes.user.id,
+      p_course_id: courseId,
+    });
 
-    if (prof?.role !== 'admin') {
-      const { data: ent } = await supabase
-        .from('entitlements')
-        .select('id')
-        .eq('user_id', userRes.user.id)
-        .eq('course_id', courseId)
-        .eq('status', 'active')
-        .maybeSingle();
-
-      if (!ent) {
-        return new Response(JSON.stringify({ error: 'Course entitlement required' }), {
+    const decision = Array.isArray(accessRows) ? accessRows[0] : accessRows;
+    if (accessErr || !decision?.allowed) {
+      return new Response(
+        JSON.stringify({
+          error: 'Course entitlement required',
+          reasonCode: decision?.reason_code ?? 'NO_ACTIVE_GRANT',
+        }),
+        {
           status: 403,
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
+        }
+      );
     }
 
     const { data: s3Settings } = await supabase

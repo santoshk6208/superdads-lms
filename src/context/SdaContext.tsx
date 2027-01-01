@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { resolveCourseAccess } from '../lib/entitlementResolver';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { sdaService } from '../services/sdaService';
 import type {
@@ -509,8 +510,12 @@ export function SdaProvider({ children }: { children: ReactNode }) {
           courseId: e.course_id,
           offerId: e.offer_id,
           orderId: e.order_id ?? '',
+          sourceType: e.source_type ?? undefined,
+          sourceId: e.source_id ?? undefined,
           status: e.status,
           grantedAt: e.granted_at,
+          startsAt: e.starts_at ?? undefined,
+          expiresAt: e.expires_at ?? undefined,
           revokedAt: e.revoked_at ?? undefined,
         }))
       );
@@ -711,9 +716,12 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   };
 
   const hasCourseAccess = (courseId: string) =>
-    entitlements.some(
-      (e) => e.userId === user.id && e.courseId === courseId && e.status === 'active'
-    );
+    resolveCourseAccess({
+      userId: user.id,
+      userRole: user.role,
+      courseId,
+      entitlements,
+    }).allowed;
 
   const getCourseProgress = (courseId: string) => {
     const course = courses.find((c) => c.id === courseId);

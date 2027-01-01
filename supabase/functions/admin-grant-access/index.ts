@@ -1,5 +1,6 @@
 // Supabase Edge Function (Deno) — POST /functions/v1/admin-grant-access
-// Allows Admin to grant or revoke an Offer's courses for any registered user.
+// Grants or revokes an Offer's courses for a user by source (offer_id) without clobbering other valid grants,
+// and records an immutable audit_logs entry.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -40,7 +41,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    const { targetUserId, offerId, action } = await req.json();
+    const { targetUserId, offerId, action, expiresAt, reason } = await req.json();
 
     const { data: items } = await supabase
       .from('offer_items')
@@ -51,25 +52,37 @@ Deno.serve(async (req) => {
     const courseIds = (items ?? []).map((i) => i.course_id as string);
 
     if (action === 'revoke') {
-      await supabase
-        .from('entitlements')
-        .update({ status: 'revoked', revoked_at: new Date().toISOString() })
-        .eq('user_id', targetUserId)
-        .in('course_id', courseIds);
+      for (const cid of courseIds) {
+        await supabase.rpc('revoke_entitlement_source', {
+          p_user_id: targetUserId,
+          p_course_id: cid,
+          p_source_type: 'admin',
+          p_source_id: String(offerId),
+          p_reason: reason || 'admin_revoked',
+        });
+      }
     } else {
       for (const cid of courseIds) {
-        await supabase.from('entitlements').upsert(
-          {
-            user_id: targetUserId,
-            course_id: cid,
-            offer_id: offerId,
-            status: 'active',
-            revoked_at: null,
-          },
-          { onConflict: 'user_id,course_id' }
-        );
+        await supabase.rpc('grant_course_entitlement', {
+          p_user_id: targetUserId,
+          p_course_id: cid,
+          p_offer_id: offerId,
+          p_order_id: null,
+          p_source_type: 'admin',
+          p_source_id: String(offerId),
+          p_starts_at: new Date().toISOString(),
+          p_expires_at: expiresAt || null,
+        });
       }
     }
+
+    await supabase.from('audit_logs').insert({
+      actor_user_id: caller.user.id,
+      action: action === 'revoke' ? 'entitlement.admin_revoked' : 'entitlement.admin_granted',
+      target_type: 'user_offer',
+      target_id: `${targetUserId}:${offerId}`,
+      metadata: { courseIds, expiresAt: expiresAt || null, reason: reason || null },
+    });
 
     return new Response(JSON.stringify({ ok: true, courseIds }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

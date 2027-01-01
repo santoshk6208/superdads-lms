@@ -220,8 +220,12 @@ export interface Entitlement {
   courseId: string;
   offerId: string;
   orderId: string;
+  sourceType?: 'order' | 'admin' | 'free_signup' | 'subscription';
+  sourceId?: string;
   status: 'active' | 'revoked';
   grantedAt: string;
+  startsAt?: string;
+  expiresAt?: string;
   revokedAt?: string;
 }
 
