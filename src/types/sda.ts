@@ -61,6 +61,7 @@ export interface FlipbookResource {
   courseId: string;
   title: string;
   description: string;
+  s3PdfKey?: string;
   pages: FlipbookPage[];
 }
 

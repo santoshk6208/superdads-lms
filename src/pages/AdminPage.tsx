@@ -13,10 +13,11 @@ import {
   Users,
   Webhook,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SdaHeader } from '../components/SdaHeader';
 import { BrandingPanel } from '../components/admin/BrandingPanel';
+import { CourseBuilderPanel } from '../components/admin/CourseBuilderPanel';
 import { OfferBuilderPanel } from '../components/admin/OfferBuilderPanel';
 import { useSda } from '../context/SdaContext';
 
@@ -35,14 +36,12 @@ export function AdminPage() {
   const {
     user,
     allProfiles,
-    courses,
     offers,
     contacts,
     orders,
     integrations,
     commLogs,
     refundOrderAndRevoke,
-    addCourseWithLesson,
     grantOrRevokeOfferAccess,
     saveIntegration,
     dispatchCommunication,
@@ -50,14 +49,6 @@ export function AdminPage() {
 
   const [tab, setTab] = useState<AdminTab>('offers');
   const [toast, setToast] = useState('');
-
-  // Course Builder
-  const [courseTitle, setCourseTitle] = useState('');
-  const [courseSubtitle, setCourseSubtitle] = useState('');
-  const [lessonTitle, setLessonTitle] = useState('');
-  const [mediaType, setMediaType] = useState<'video' | 'audio'>('video');
-  const [vimeoId, setVimeoId] = useState('76979871');
-  const [s3AudioKey, setS3AudioKey] = useState('');
 
   // Grant Access
   const [grantUserId, setGrantUserId] = useState('');
@@ -125,24 +116,6 @@ export function AdminPage() {
 
   const paidOrders = orders.filter((o) => o.status === 'paid');
   const totalRevenueInr = paidOrders.reduce((acc, o) => acc + o.finalAmountInr, 0);
-
-  const handleCreateCourse = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!courseTitle.trim() || !lessonTitle.trim()) return;
-    await addCourseWithLesson({
-      title: courseTitle,
-      subtitle: courseSubtitle,
-      mediaType,
-      lessonTitle,
-      vimeoVideoId: vimeoId,
-      s3AudioKey,
-    });
-    setCourseTitle('');
-    setCourseSubtitle('');
-    setLessonTitle('');
-    setS3AudioKey('');
-    notify('Course & initial lesson saved.');
-  };
 
   const SIDEBAR_GROUPS: Array<{
     heading: string;
@@ -302,95 +275,7 @@ export function AdminPage() {
             </div>
           )}
 
-          {tab === 'courses' && (
-            <div className="grid gap-6 lg:grid-cols-[1fr_1.3fr]">
-              <form
-                onSubmit={handleCreateCourse}
-                className="space-y-4 rounded-2xl border border-[#e5e5ea] bg-white p-6"
-              >
-                <h2 className="text-sm font-semibold text-[#1d1d1f]">Add New Course</h2>
-                <input
-                  type="text"
-                  required
-                  placeholder="Course Title"
-                  value={courseTitle}
-                  onChange={(e) => setCourseTitle(e.target.value)}
-                  className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-                />
-                <input
-                  type="text"
-                  placeholder="Short Subtitle"
-                  value={courseSubtitle}
-                  onChange={(e) => setCourseSubtitle(e.target.value)}
-                  className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="First Lesson Title"
-                  value={lessonTitle}
-                  onChange={(e) => setLessonTitle(e.target.value)}
-                  className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-                />
-                <select
-                  value={mediaType}
-                  onChange={(e) => setMediaType(e.target.value as 'video' | 'audio')}
-                  className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-                >
-                  <option value="video">Video Lesson (Vimeo)</option>
-                  <option value="audio">Audio / Voice Lesson (AWS S3)</option>
-                </select>
-                {mediaType === 'video' ? (
-                  <input
-                    type="text"
-                    required
-                    placeholder="Vimeo Video ID (e.g. 76979871)"
-                    value={vimeoId}
-                    onChange={(e) => setVimeoId(e.target.value)}
-                    className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-                  />
-                ) : (
-                  <input
-                    type="text"
-                    required
-                    placeholder="AWS S3 Audio Key (e.g. audio/evening-reset.mp3)"
-                    value={s3AudioKey}
-                    onChange={(e) => setS3AudioKey(e.target.value)}
-                    className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
-                  />
-                )}
-                <button
-                  type="submit"
-                  className="w-full rounded-full bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
-                >
-                  Save Course to Database
-                </button>
-              </form>
-
-              <div className="space-y-3">
-                {courses.map((c) => (
-                  <div
-                    key={c.id}
-                    className="flex items-center justify-between rounded-2xl border border-[#e5e5ea] bg-white p-5 text-xs"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-[#1d1d1f]">{c.title}</p>
-                      <p className="mt-0.5 text-[#6e6e73]">
-                        {c.modules.reduce((acc, m) => acc + m.lessons.length, 0)} lessons · /learn/
-                        {c.slug}
-                      </p>
-                    </div>
-                    <Link
-                      to={`/learn/${c.slug}`}
-                      className="rounded-full border border-[#e5e5ea] px-4 py-1.5 font-semibold text-[#1d1d1f]"
-                    >
-                      Open →
-                    </Link>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {tab === 'courses' && <CourseBuilderPanel onNotify={notify} />}
 
           {tab === 'crm' && (
             <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">

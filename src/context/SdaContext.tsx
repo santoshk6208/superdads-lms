@@ -116,6 +116,50 @@ interface SdaContextValue {
   addCheckoutPage: (page: CheckoutPage) => Promise<void>;
   addCoupon: (coupon: Coupon) => Promise<void>;
   addCourseWithLesson: (input: { title: string; subtitle: string; mediaType?: 'video' | 'audio'; vimeoVideoId: string; s3AudioKey?: string; lessonTitle: string }) => Promise<void>;
+  saveCourse: (input: {
+    id?: string;
+    slug: string;
+    title: string;
+    subtitle: string;
+    description: string;
+    thumbnailUrl: string;
+    instructorName: string;
+    isPublished: boolean;
+  }) => Promise<string>;
+  deleteCourse: (courseId: string) => Promise<void>;
+  saveModule: (input: {
+    id?: string;
+    courseId: string;
+    title: string;
+    position: number;
+  }) => Promise<string>;
+  deleteModule: (moduleId: string) => Promise<void>;
+  saveLesson: (input: {
+    id?: string;
+    moduleId: string;
+    courseId: string;
+    title: string;
+    summary: string;
+    mediaType: 'video' | 'audio' | 'flipbook';
+    vimeoVideoId: string;
+    s3AudioKey?: string;
+    durationSeconds: number;
+    position: number;
+    isPreview: boolean;
+    dripDay?: number;
+    assignmentPrompt?: string;
+    keyTakeaways: string[];
+  }) => Promise<string>;
+  deleteLesson: (lessonId: string) => Promise<void>;
+  saveFlipbook: (input: {
+    id?: string;
+    courseId: string;
+    title: string;
+    description: string;
+    s3PdfKey?: string;
+    pages: FlipbookResource['pages'];
+  }) => Promise<string>;
+  deleteFlipbook: (flipbookId: string) => Promise<void>;
   grantOrRevokeOfferAccess: (targetUserId: string, offerId: string, action: 'grant' | 'revoke') => Promise<void>;
   saveIntegration: (id: IntegrationSetting['id'], isEnabled: boolean, config: Record<string, unknown>) => Promise<void>;
   dispatchCommunication: (input: {
@@ -170,7 +214,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [allProfiles, setAllProfiles] = useState<UserProfile[]>([]);
   const [courses, setCourses] = useState<Course[]>(() => sdaService.getCourses());
-  const [flipbooks] = useState<FlipbookResource[]>(() => sdaService.getFlipbooks());
+  const [flipbooks, setFlipbooks] = useState<FlipbookResource[]>(() => sdaService.getFlipbooks());
   const [memberships] = useState<Membership[]>(() => sdaService.getMemberships());
   const [offers, setOffers] = useState<Offer[]>(() => sdaService.getOffers());
   const [coupons, setCoupons] = useState<Coupon[]>(() => sdaService.getCoupons());
@@ -221,8 +265,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const loadSupabaseData = useCallback(async (uid: string | null) => {
     if (!supabase) return;
 
-    // 1. Public Catalog: Courses -> Modules -> Lessons, Offers -> Plans -> Items, Checkout Pages, Coupons, Site Settings
-    const [cRes, mRes, lRes, oRes, pRes, oiRes, cpRes, coupRes, ssRes] = await Promise.all([
+    // 1. Public Catalog: Courses -> Modules -> Lessons, Offers -> Plans -> Items, Checkout Pages, Coupons, Site Settings, Flipbooks
+    const [cRes, mRes, lRes, oRes, pRes, oiRes, cpRes, coupRes, ssRes, fbRes] = await Promise.all([
       supabase.from('courses').select('*').order('created_at'),
       supabase.from('modules').select('*').order('position'),
       supabase.from('lessons').select('*').order('position'),
@@ -232,6 +276,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       supabase.from('checkout_pages').select('*').order('created_at', { ascending: false }),
       supabase.from('coupons').select('*'),
       supabase.from('site_settings').select('*').eq('id', 'default').maybeSingle(),
+      supabase.from('flipbook_resources').select('*').order('created_at'),
     ]);
 
     if (ssRes.data) {
@@ -245,7 +290,19 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    if (cRes.data && cRes.data.length > 0) {
+    if (fbRes.data) {
+      const mappedFlipbooks: FlipbookResource[] = fbRes.data.map((f) => ({
+        id: f.id,
+        courseId: f.course_id ?? '',
+        title: f.title,
+        description: f.description ?? '',
+        s3PdfKey: f.s3_pdf_key ?? undefined,
+        pages: Array.isArray(f.pages) ? f.pages : [],
+      }));
+      setFlipbooks(mappedFlipbooks);
+    }
+
+    if (cRes.data) {
       const mappedCourses: Course[] = cRes.data.map((c) => {
         const mods = (mRes.data ?? [])
           .filter((m) => m.course_id === c.id)
@@ -262,10 +319,14 @@ export function SdaProvider({ children }: { children: ReactNode }) {
                 courseId: l.course_id,
                 title: l.title,
                 summary: l.summary ?? '',
-                vimeoVideoId: l.vimeo_video_id,
-                durationSeconds: l.duration_seconds,
+                mediaType: (l.media_type as 'video' | 'audio' | 'flipbook') ?? 'video',
+                vimeoVideoId: l.vimeo_video_id ?? '',
+                s3AudioKey: l.s3_audio_key ?? undefined,
+                durationSeconds: l.duration_seconds ?? 600,
                 position: l.position,
-                isPreview: l.is_preview,
+                isPreview: Boolean(l.is_preview),
+                dripDay: typeof l.drip_day === 'number' ? l.drip_day : 0,
+                assignmentPrompt: l.assignment_prompt ?? undefined,
                 keyTakeaways: Array.isArray(l.key_takeaways) ? l.key_takeaways : [],
               })),
           }));
@@ -1112,6 +1173,241 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     setCourses((prev) => [newCourse, ...prev]);
   };
 
+  const saveCourse: SdaContextValue['saveCourse'] = async (input) => {
+    const cleanSlug =
+      input.slug
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-|-$/g, '') || `course-${Date.now()}`;
+
+    if (isSupabaseConfigured && supabase) {
+      const payload = {
+        slug: cleanSlug,
+        title: input.title.trim(),
+        subtitle: input.subtitle.trim(),
+        description: input.description.trim(),
+        thumbnail_url: input.thumbnailUrl.trim() || '/images/course-arch.jpg',
+        instructor_name: input.instructorName.trim() || user.fullName,
+        is_published: input.isPublished,
+      };
+      if (input.id) {
+        const { error } = await supabase.from('courses').update(payload).eq('id', input.id);
+        if (error) throw error;
+        await loadSupabaseData(user.id);
+        return input.id;
+      }
+      const { data, error } = await supabase.from('courses').insert(payload).select('id').single();
+      if (error || !data) throw error ?? new Error('Failed to create course');
+      await loadSupabaseData(user.id);
+      return data.id;
+    }
+
+    const id = input.id ?? `course-${Date.now()}`;
+    setCourses((prev) => {
+      const exists = prev.some((c) => c.id === id);
+      if (exists) {
+        return prev.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                slug: cleanSlug,
+                title: input.title.trim(),
+                subtitle: input.subtitle.trim(),
+                description: input.description.trim(),
+                thumbnailUrl: input.thumbnailUrl.trim() || '/images/course-arch.jpg',
+                instructorName: input.instructorName.trim() || user.fullName,
+                isPublished: input.isPublished,
+              }
+            : c
+        );
+      }
+      return [
+        {
+          id,
+          slug: cleanSlug,
+          title: input.title.trim(),
+          subtitle: input.subtitle.trim(),
+          description: input.description.trim(),
+          thumbnailUrl: input.thumbnailUrl.trim() || '/images/course-arch.jpg',
+          instructorName: input.instructorName.trim() || user.fullName,
+          isPublished: input.isPublished,
+          modules: [],
+        },
+        ...prev,
+      ];
+    });
+    return id;
+  };
+
+  const deleteCourse: SdaContextValue['deleteCourse'] = async (courseId) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('courses').delete().eq('id', courseId);
+      if (error) throw error;
+      await loadSupabaseData(user.id);
+      return;
+    }
+    setCourses((prev) => prev.filter((c) => c.id !== courseId));
+  };
+
+  const saveModule: SdaContextValue['saveModule'] = async (input) => {
+    if (isSupabaseConfigured && supabase) {
+      const payload = {
+        course_id: input.courseId,
+        title: input.title.trim(),
+        position: input.position,
+      };
+      if (input.id) {
+        const { error } = await supabase.from('modules').update(payload).eq('id', input.id);
+        if (error) throw error;
+        await loadSupabaseData(user.id);
+        return input.id;
+      }
+      const { data, error } = await supabase.from('modules').insert(payload).select('id').single();
+      if (error || !data) throw error ?? new Error('Failed to create section');
+      await loadSupabaseData(user.id);
+      return data.id;
+    }
+
+    const id = input.id ?? `mod-${Date.now()}`;
+    setCourses((prev) =>
+      prev.map((c) => {
+        if (c.id !== input.courseId) return c;
+        const exists = c.modules.some((m) => m.id === id);
+        const modules = exists
+          ? c.modules.map((m) =>
+              m.id === id ? { ...m, title: input.title.trim(), position: input.position } : m
+            )
+          : [...c.modules, { id, courseId: input.courseId, title: input.title.trim(), position: input.position, lessons: [] }];
+        return { ...c, modules: modules.sort((a, b) => a.position - b.position) };
+      })
+    );
+    return id;
+  };
+
+  const deleteModule: SdaContextValue['deleteModule'] = async (moduleId) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('modules').delete().eq('id', moduleId);
+      if (error) throw error;
+      await loadSupabaseData(user.id);
+      return;
+    }
+    setCourses((prev) =>
+      prev.map((c) => ({ ...c, modules: c.modules.filter((m) => m.id !== moduleId) }))
+    );
+  };
+
+  const saveLesson: SdaContextValue['saveLesson'] = async (input) => {
+    if (isSupabaseConfigured && supabase) {
+      const payload = {
+        module_id: input.moduleId,
+        course_id: input.courseId,
+        title: input.title.trim(),
+        summary: input.summary.trim(),
+        media_type: input.mediaType,
+        vimeo_video_id: input.vimeoVideoId.trim(),
+        s3_audio_key: input.s3AudioKey?.trim() || null,
+        duration_seconds: input.durationSeconds,
+        position: input.position,
+        is_preview: input.isPreview,
+        drip_day: input.dripDay ?? 0,
+        assignment_prompt: input.assignmentPrompt?.trim() || null,
+        key_takeaways: input.keyTakeaways,
+      };
+      if (input.id) {
+        const { error } = await supabase.from('lessons').update(payload).eq('id', input.id);
+        if (error) throw error;
+        await loadSupabaseData(user.id);
+        return input.id;
+      }
+      const { data, error } = await supabase.from('lessons').insert(payload).select('id').single();
+      if (error || !data) throw error ?? new Error('Failed to create lesson');
+      await loadSupabaseData(user.id);
+      return data.id;
+    }
+
+    const id = input.id ?? `les-${Date.now()}`;
+    setCourses((prev) =>
+      prev.map((c) => {
+        if (c.id !== input.courseId) return c;
+        return {
+          ...c,
+          modules: c.modules.map((m) => {
+            if (m.id !== input.moduleId) return m;
+            const exists = m.lessons.some((l) => l.id === id);
+            const lessons = exists
+              ? m.lessons.map((l) => (l.id === id ? { ...input, id } : l))
+              : [...m.lessons, { ...input, id }];
+            return { ...m, lessons: lessons.sort((a, b) => a.position - b.position) };
+          }),
+        };
+      })
+    );
+    return id;
+  };
+
+  const deleteLesson: SdaContextValue['deleteLesson'] = async (lessonId) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('lessons').delete().eq('id', lessonId);
+      if (error) throw error;
+      await loadSupabaseData(user.id);
+      return;
+    }
+    setCourses((prev) =>
+      prev.map((c) => ({
+        ...c,
+        modules: c.modules.map((m) => ({
+          ...m,
+          lessons: m.lessons.filter((l) => l.id !== lessonId),
+        })),
+      }))
+    );
+  };
+
+  const saveFlipbook: SdaContextValue['saveFlipbook'] = async (input) => {
+    if (isSupabaseConfigured && supabase) {
+      const payload = {
+        course_id: input.courseId || null,
+        title: input.title.trim(),
+        description: input.description.trim(),
+        s3_pdf_key: input.s3PdfKey?.trim() || null,
+        pages: input.pages,
+      };
+      if (input.id) {
+        const { error } = await supabase.from('flipbook_resources').update(payload).eq('id', input.id);
+        if (error) throw error;
+        await loadSupabaseData(user.id);
+        return input.id;
+      }
+      const { data, error } = await supabase
+        .from('flipbook_resources')
+        .insert(payload)
+        .select('id')
+        .single();
+      if (error || !data) throw error ?? new Error('Failed to create flipbook');
+      await loadSupabaseData(user.id);
+      return data.id;
+    }
+
+    const id = input.id ?? `fb-${Date.now()}`;
+    setFlipbooks((prev) => {
+      const exists = prev.some((f) => f.id === id);
+      if (exists) return prev.map((f) => (f.id === id ? { ...input, id } : f));
+      return [{ ...input, id }, ...prev];
+    });
+    return id;
+  };
+
+  const deleteFlipbook: SdaContextValue['deleteFlipbook'] = async (flipbookId) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('flipbook_resources').delete().eq('id', flipbookId);
+      if (error) throw error;
+      await loadSupabaseData(user.id);
+      return;
+    }
+    setFlipbooks((prev) => prev.filter((f) => f.id !== flipbookId));
+  };
+
   const grantOrRevokeOfferAccess = async (
     targetUserId: string,
     offerId: string,
@@ -1400,6 +1696,14 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         addCheckoutPage,
         addCoupon,
         addCourseWithLesson,
+        saveCourse,
+        deleteCourse,
+        saveModule,
+        deleteModule,
+        saveLesson,
+        deleteLesson,
+        saveFlipbook,
+        deleteFlipbook,
         grantOrRevokeOfferAccess,
         saveIntegration,
         dispatchCommunication,
