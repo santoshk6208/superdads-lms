@@ -1,90 +1,187 @@
-import { Calendar, CheckCircle2, ExternalLink, Heart, MessageSquare, Send, Users } from 'lucide-react';
+import {
+  Calendar,
+  CheckCircle2,
+  ExternalLink,
+  Heart,
+  Lock,
+  MessageSquare,
+  Plus,
+  Send,
+  Users,
+} from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { SdaHeader } from '../components/SdaHeader';
 import { useSda } from '../context/SdaContext';
-import type { CommunityPost } from '../types/sda';
-
-const SPACES: Array<{ slug: 'all' | CommunityPost['spaceSlug']; label: string }> = [
-  { slug: 'all', label: 'All Spaces' },
-  { slug: 'general', label: '# General Alliance' },
-  { slug: 'wins', label: '# Fatherhood Wins' },
-  { slug: 'accountability', label: '# Accountability' },
-];
 
 export function CommunityPage() {
-  const { posts, events, addCommunityPost, toggleLikePost, addCommentToPost, toggleEventRsvp } =
-    useSda();
+  const {
+    user,
+    communityGroups,
+    posts,
+    events,
+    createCommunityGroup,
+    addCommunityPost,
+    toggleLikePost,
+    addCommentToPost,
+    toggleEventRsvp,
+  } = useSda();
 
-  const [spaceFilter, setSpaceFilter] = useState<'all' | CommunityPost['spaceSlug']>('all');
-  const [newSpace, setNewSpace] = useState<CommunityPost['spaceSlug']>('wins');
+  const [activeGroupSlug, setActiveGroupSlug] = useState<string>('all');
+  const [showNewGroup, setShowNewGroup] = useState(false);
+  const [groupName, setGroupName] = useState('');
+  const [groupDesc, setGroupDesc] = useState('');
+  const [groupPrivate, setGroupPrivate] = useState(false);
+
   const [newTitle, setNewTitle] = useState('');
   const [newBody, setNewBody] = useState('');
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
 
+  const activeGroup = communityGroups.find((g) => g.slug === activeGroupSlug);
   const filteredPosts =
-    spaceFilter === 'all' ? posts : posts.filter((p) => p.spaceSlug === spaceFilter);
+    activeGroupSlug === 'all'
+      ? posts
+      : posts.filter(
+          (p) =>
+            p.spaceSlug === activeGroupSlug ||
+            p.groupId === activeGroup?.id ||
+            (activeGroupSlug === 'fatherhood-wins' && p.spaceSlug === 'wins') ||
+            (activeGroupSlug === 'general-alliance' && p.spaceSlug === 'general')
+        );
 
-  const handleCreatePost = (e: FormEvent) => {
+  const handleCreateGroup = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!groupName.trim()) return;
+    await createCommunityGroup({
+      name: groupName,
+      description: groupDesc,
+      isPrivate: groupPrivate,
+    });
+    setGroupName('');
+    setGroupDesc('');
+    setGroupPrivate(false);
+    setShowNewGroup(false);
+  };
+
+  const handleCreatePost = async (e: FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim() || !newBody.trim()) return;
-    addCommunityPost({ spaceSlug: newSpace, title: newTitle, body: newBody });
+    await addCommunityPost({
+      spaceSlug: activeGroupSlug === 'all' ? 'general-alliance' : activeGroupSlug,
+      groupId: activeGroup?.id,
+      title: newTitle,
+      body: newBody,
+    });
     setNewTitle('');
     setNewBody('');
   };
 
   return (
     <div className="min-h-screen bg-[#f5f5f7]">
-      <SdaHeader sectionLabel="Community Circles & Live Events" />
+      <SdaHeader sectionLabel="Live Multi-Group Community" />
 
-      <main className="mx-auto grid max-w-[1280px] gap-6 px-4 py-8 lg:grid-cols-[1.5fr_1fr] lg:px-6">
-        {/* Left: Spaces & Feed */}
-        <section className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-2xl font-semibold text-[#1d1d1f]">Alliance Community</h1>
-              <p className="text-xs text-[#6e6e73]">
-                Share daily fatherhood wins, ask questions, and earn +25 pts per post.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {SPACES.map((s) => (
-                <button
-                  key={s.slug}
-                  type="button"
-                  onClick={() => setSpaceFilter(s.slug)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                    spaceFilter === s.slug
-                      ? 'bg-[#1d1d1f] text-white'
-                      : 'border border-[#e5e5ea] bg-white text-[#6e6e73] hover:text-[#1d1d1f]'
-                  }`}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
+      <main className="mx-auto grid max-w-[1360px] gap-6 px-4 py-8 lg:grid-cols-[260px_1.4fr_320px] lg:px-6">
+        {/* Left: Multi-Group Sidebar */}
+        <aside className="rounded-[24px] border border-[#e5e5ea] bg-white p-4 lg:self-start">
+          <div className="flex items-center justify-between px-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6e6e73]">
+              Community Groups
+            </p>
+            {user.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => setShowNewGroup((s) => !s)}
+                className="inline-flex items-center gap-1 rounded-full bg-[#eff6ff] px-2.5 py-1 text-[11px] font-semibold text-[#2563eb] hover:bg-blue-100"
+              >
+                <Plus className="h-3 w-3" /> New
+              </button>
+            )}
           </div>
 
-          {/* New Post Composer */}
+          {showNewGroup && (
+            <form onSubmit={handleCreateGroup} className="mt-3 space-y-2 rounded-2xl bg-[#f5f5f7] p-3">
+              <input
+                type="text"
+                required
+                placeholder="Group Name"
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                className="w-full rounded-lg border border-[#e5e5ea] bg-white px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="Short description"
+                value={groupDesc}
+                onChange={(e) => setGroupDesc(e.target.value)}
+                className="w-full rounded-lg border border-[#e5e5ea] bg-white px-2.5 py-1.5 text-xs"
+              />
+              <label className="flex items-center gap-1.5 text-[11px] text-[#1d1d1f]">
+                <input
+                  type="checkbox"
+                  checked={groupPrivate}
+                  onChange={(e) => setGroupPrivate(e.target.checked)}
+                />
+                Private / Offer-Gated
+              </label>
+              <button
+                type="submit"
+                className="w-full rounded-full bg-[#2563eb] py-1.5 text-xs font-semibold text-white"
+              >
+                Create Group
+              </button>
+            </form>
+          )}
+
+          <nav className="mt-3 space-y-1 text-xs font-medium">
+            <button
+              type="button"
+              onClick={() => setActiveGroupSlug('all')}
+              className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left transition ${
+                activeGroupSlug === 'all'
+                  ? 'bg-[#eff6ff] font-semibold text-[#2563eb]'
+                  : 'text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]'
+              }`}
+            >
+              <span># All Groups</span>
+            </button>
+            {communityGroups.map((grp) => (
+              <button
+                key={grp.id}
+                type="button"
+                onClick={() => setActiveGroupSlug(grp.slug)}
+                className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left transition ${
+                  activeGroupSlug === grp.slug
+                    ? 'bg-[#eff6ff] font-semibold text-[#2563eb]'
+                    : 'text-[#6e6e73] hover:bg-[#f5f5f7] hover:text-[#1d1d1f]'
+                }`}
+              >
+                <span className="truncate"># {grp.name}</span>
+                {grp.isPrivate && <Lock className="h-3 w-3 shrink-0 text-zinc-400" />}
+              </button>
+            ))}
+          </nav>
+        </aside>
+
+        {/* Center: Live Group Discussion Feed */}
+        <section className="space-y-5">
+          <div className="rounded-[24px] border border-[#e5e5ea] bg-white p-5">
+            <h1 className="text-xl font-semibold text-[#1d1d1f]">
+              {activeGroup ? `# ${activeGroup.name}` : 'All Alliance Groups'}
+            </h1>
+            <p className="mt-1 text-xs text-[#6e6e73]">
+              {activeGroup
+                ? activeGroup.description
+                : 'Live discussions across all SuperDads Alliance groups (+25 pts per post).'}
+            </p>
+          </div>
+
           <form
             onSubmit={handleCreatePost}
             className="space-y-3 rounded-[24px] border border-[#e5e5ea] bg-white p-5"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#1d1d1f]">Start a discussion</span>
-              <select
-                value={newSpace}
-                onChange={(e) => setNewSpace(e.target.value as CommunityPost['spaceSlug'])}
-                className="rounded-lg border border-[#e5e5ea] bg-[#f5f5f7] px-2.5 py-1 text-xs font-medium"
-              >
-                <option value="wins"># Fatherhood Wins</option>
-                <option value="general"># General Alliance</option>
-                <option value="accountability"># Accountability</option>
-              </select>
-            </div>
             <input
               type="text"
               required
-              placeholder="Headline (e.g. Completed Day 5 of Phone-Free Evenings)"
+              placeholder={`Post to ${activeGroup ? activeGroup.name : 'General Alliance'}...`}
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs outline-none focus:border-blue-600"
@@ -92,7 +189,7 @@ export function CommunityPage() {
             <textarea
               required
               rows={2}
-              placeholder="Share what worked or ask the Alliance..."
+              placeholder="Share a win, question, or reflection..."
               value={newBody}
               onChange={(e) => setNewBody(e.target.value)}
               className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs outline-none focus:border-blue-600"
@@ -109,22 +206,19 @@ export function CommunityPage() {
             </div>
           </form>
 
-          {/* Feed */}
           <div className="space-y-4">
             {filteredPosts.map((post) => (
               <article
                 key={post.id}
                 className="rounded-[24px] border border-[#e5e5ea] bg-white p-6"
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1d1d1f] text-xs font-semibold text-white">
-                      {post.authorInitials}
-                    </span>
-                    <div>
-                      <p className="text-xs font-semibold text-[#1d1d1f]">{post.authorName}</p>
-                      <p className="text-[11px] text-[#6e6e73]">#{post.spaceSlug}</p>
-                    </div>
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1d1d1f] text-xs font-semibold text-white">
+                    {post.authorInitials}
+                  </span>
+                  <div>
+                    <p className="text-xs font-semibold text-[#1d1d1f]">{post.authorName}</p>
+                    <p className="text-[11px] text-[#6e6e73]">#{post.spaceSlug}</p>
                   </div>
                 </div>
 
@@ -185,20 +279,18 @@ export function CommunityPage() {
           </div>
         </section>
 
-        {/* Right: Live Events & Masterminds */}
+        {/* Right: Live Events */}
         <aside className="space-y-4 lg:self-start">
-          <h2 className="text-lg font-semibold text-[#1d1d1f]">Upcoming Live Circles</h2>
+          <h2 className="text-base font-semibold text-[#1d1d1f]">Upcoming Live Circles</h2>
           {events.map((ev) => (
             <div
               key={ev.id}
-              className="rounded-[24px] border border-[#e5e5ea] bg-white p-5 space-y-3"
+              className="space-y-3 rounded-[24px] border border-[#e5e5ea] bg-white p-5"
             >
-              <div className="flex items-center justify-between text-xs">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-blue-600">
-                  <Calendar className="h-3.5 w-3.5" />
-                  {ev.dateLabel} · {ev.timeLabel}
-                </span>
-              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600">
+                <Calendar className="h-3.5 w-3.5" />
+                {ev.dateLabel} · {ev.timeLabel}
+              </span>
               <h3 className="text-sm font-semibold text-[#1d1d1f]">{ev.title}</h3>
               <p className="text-xs text-[#6e6e73]">{ev.description}</p>
 

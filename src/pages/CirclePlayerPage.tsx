@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { ProtectedAudioPlayer } from '../components/ProtectedAudioPlayer';
 import { ProtectedVimeoPlayer } from '../components/ProtectedVimeoPlayer';
 import { SdaHeader } from '../components/SdaHeader';
 import { useSda } from '../context/SdaContext';
@@ -172,14 +173,24 @@ export function CirclePlayerPage() {
           )}
 
           {canWatch ? (
-            <ProtectedVimeoPlayer
-              vimeoVideoId={activeLesson.vimeoVideoId}
-              title={activeLesson.title}
-              watermarkEmail={user.email}
-              watermarkUserId={user.id}
-              durationSeconds={activeLesson.durationSeconds}
-              onEnded={handleMarkCompleteAndNext}
-            />
+            activeLesson.mediaType === 'audio' ? (
+              <ProtectedAudioPlayer
+                title={activeLesson.title}
+                s3AudioKey={activeLesson.s3AudioKey ?? 'audio/lesson.mp3'}
+                durationSeconds={activeLesson.durationSeconds}
+                watermarkEmail={user.email}
+                watermarkUserId={user.id}
+              />
+            ) : (
+              <ProtectedVimeoPlayer
+                vimeoVideoId={activeLesson.vimeoVideoId}
+                title={activeLesson.title}
+                watermarkEmail={user.email}
+                watermarkUserId={user.id}
+                durationSeconds={activeLesson.durationSeconds}
+                onEnded={handleMarkCompleteAndNext}
+              />
+            )
           ) : isDripLocked ? (
             <div className="flex aspect-video flex-col items-center justify-center rounded-[22px] border border-[#e5e5ea] bg-white p-8 text-center">
               <Clock className="h-8 w-8 text-amber-600" />

@@ -10,6 +10,7 @@ import type {
   Certificate,
   CheckoutPage,
   CommissionEntry,
+  CommunityGroup,
   CommunityPost,
   Contact,
   CountdownTimer,
@@ -28,7 +29,7 @@ import type {
 } from '../types/sda';
 
 export interface IntegrationSetting {
-  id: 'razorpay' | 'resend' | 'wati' | 'crm';
+  id: 'razorpay' | 'resend' | 'wati' | 'crm' | 'aws_s3';
   displayName: string;
   isEnabled: boolean;
   config: Record<string, unknown>;
@@ -66,6 +67,7 @@ interface SdaContextValue {
   affiliate: AffiliateProfile;
   commissions: CommissionEntry[];
   payouts: PayoutRequest[];
+  communityGroups: CommunityGroup[];
   posts: CommunityPost[];
   events: LiveEvent[];
   assignments: Record<string, AssignmentSubmission>;
@@ -103,7 +105,7 @@ interface SdaContextValue {
   addOffer: (offer: Offer, checkoutSlug?: string, bannerUrl?: string, redirectUrl?: string) => Promise<void>;
   addCheckoutPage: (page: CheckoutPage) => Promise<void>;
   addCoupon: (coupon: Coupon) => Promise<void>;
-  addCourseWithLesson: (input: { title: string; subtitle: string; vimeoVideoId: string; lessonTitle: string }) => Promise<void>;
+  addCourseWithLesson: (input: { title: string; subtitle: string; mediaType?: 'video' | 'audio'; vimeoVideoId: string; s3AudioKey?: string; lessonTitle: string }) => Promise<void>;
   grantOrRevokeOfferAccess: (targetUserId: string, offerId: string, action: 'grant' | 'revoke') => Promise<void>;
   saveIntegration: (id: IntegrationSetting['id'], isEnabled: boolean, config: Record<string, unknown>) => Promise<void>;
   dispatchCommunication: (input: {
@@ -115,7 +117,8 @@ interface SdaContextValue {
   }) => Promise<void>;
   // Phase 2 & 3 actions
   requestPayout: (amountInr: number) => void;
-  addCommunityPost: (input: { spaceSlug: CommunityPost['spaceSlug']; title: string; body: string }) => void;
+  createCommunityGroup: (input: { name: string; description: string; isPrivate: boolean }) => Promise<void>;
+  addCommunityPost: (input: { spaceSlug: string; groupId?: string; title: string; body: string }) => Promise<void>;
   toggleLikePost: (postId: string) => void;
   addCommentToPost: (postId: string, body: string) => void;
   toggleEventRsvp: (eventId: string) => void;
@@ -131,7 +134,8 @@ const DEFAULT_INTEGRATIONS: IntegrationSetting[] = [
   { id: 'razorpay', displayName: 'Razorpay Payment Gateway', isEnabled: false, config: { key_id: '', mode: 'test' } },
   { id: 'resend', displayName: 'Resend Email Service', isEnabled: false, config: { from_email: 'onboarding@superdadsalliance.com', from_name: 'SuperDads Alliance' } },
   { id: 'wati', displayName: 'Wati WhatsApp Business', isEnabled: false, config: { endpoint: '', default_template: 'sda_welcome_access' } },
-  { id: 'crm', displayName: 'External CRM Webhook', isEnabled: false, config: { webhook_url: '', sync_leads: true, sync_orders: true } },
+  { id: 'crm', displayName: 'Lovable CRM Webhook', isEnabled: false, config: { webhook_url: '', sync_leads: true, sync_orders: true } },
+  { id: 'aws_s3', displayName: 'AWS S3 Media Storage (eBooks & Voice)', isEnabled: false, config: { bucket: 'sda-private-media', region: 'ap-south-1', cloudfront_domain: '' } },
 ];
 
 export function SdaProvider({ children }: { children: ReactNode }) {
@@ -165,6 +169,12 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     sdaService.getCommissions()
   );
   const [payouts, setPayouts] = useState<PayoutRequest[]>(() => sdaService.getPayouts());
+  const [communityGroups, setCommunityGroups] = useState<CommunityGroup[]>([
+    { id: 'grp-1', slug: 'general-alliance', name: 'General Alliance', description: 'Main circle for announcements and introductions.', isPrivate: false },
+    { id: 'grp-2', slug: 'fatherhood-wins', name: 'Fatherhood Wins', description: 'Celebrate daily breakthroughs with your kids.', isPrivate: false },
+    { id: 'grp-3', slug: 'accountability', name: 'Accountability', description: 'Weekly 3-non-negotiable check-ins.', isPrivate: false },
+    { id: 'grp-4', slug: 'gold-inner-circle', name: 'Gold Inner Circle', description: 'Private mastermind for Gold Tier members.', isPrivate: true },
+  ]);
   const [posts, setPosts] = useState<CommunityPost[]>(() => sdaService.getPosts());
   const [events, setEvents] = useState<LiveEvent[]>(() => sdaService.getEvents());
   const [assignments, setAssignments] = useState<Record<string, AssignmentSubmission>>(() =>
@@ -828,7 +838,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const addCourseWithLesson = async (input: {
     title: string;
     subtitle: string;
+    mediaType?: 'video' | 'audio';
     vimeoVideoId: string;
+    s3AudioKey?: string;
     lessonTitle: string;
   }) => {
     const slug = input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -856,7 +868,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
             module_id: modRow.id,
             course_id: courseRow.id,
             title: input.lessonTitle.trim(),
+            media_type: input.mediaType ?? 'video',
             vimeo_video_id: input.vimeoVideoId.trim() || '76979871',
+            s3_audio_key: input.s3AudioKey?.trim() || null,
             duration_seconds: 600,
             position: 1,
             is_preview: true,
@@ -997,13 +1011,58 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     setPayouts((prev) => [req, ...prev]);
   };
 
-  const addCommunityPost = (input: {
-    spaceSlug: CommunityPost['spaceSlug'];
+  const createCommunityGroup = async (input: {
+    name: string;
+    description: string;
+    isPrivate: boolean;
+  }) => {
+    const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    if (isSupabaseConfigured && supabase) {
+      const { data } = await supabase
+        .from('community_groups')
+        .insert({
+          slug,
+          name: input.name.trim(),
+          description: input.description.trim(),
+          is_private: input.isPrivate,
+        })
+        .select()
+        .single();
+      if (data) {
+        setCommunityGroups((prev) => [
+          ...prev,
+          {
+            id: data.id,
+            slug: data.slug,
+            name: data.name,
+            description: data.description ?? '',
+            isPrivate: data.is_private,
+          },
+        ]);
+        return;
+      }
+    }
+    setCommunityGroups((prev) => [
+      ...prev,
+      {
+        id: `grp-${Date.now()}`,
+        slug,
+        name: input.name.trim(),
+        description: input.description.trim(),
+        isPrivate: input.isPrivate,
+      },
+    ]);
+  };
+
+  const addCommunityPost = async (input: {
+    spaceSlug: string;
+    groupId?: string;
     title: string;
     body: string;
   }) => {
     const created: CommunityPost = {
       id: `post-${Date.now()}`,
+      groupId: input.groupId,
       spaceSlug: input.spaceSlug,
       authorName: user.fullName,
       authorInitials: user.fullName.slice(0, 2).toUpperCase(),
@@ -1016,6 +1075,17 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     };
     setPosts((prev) => [created, ...prev]);
     awardPoints(25, 'b-3');
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('community_posts').insert({
+        author_id: user.id,
+        space_slug: input.spaceSlug,
+        group_id: input.groupId ?? null,
+        author_name: user.fullName,
+        author_initials: user.fullName.slice(0, 2).toUpperCase(),
+        title: created.title,
+        body: created.body,
+      });
+    }
   };
 
   const toggleLikePost = (postId: string) => {
@@ -1105,6 +1175,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         affiliate,
         commissions,
         payouts,
+        communityGroups,
         posts,
         events,
         assignments,
@@ -1131,6 +1202,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         saveIntegration,
         dispatchCommunication,
         requestPayout,
+        createCommunityGroup,
         addCommunityPost,
         toggleLikePost,
         addCommentToPost,

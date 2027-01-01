@@ -30,7 +30,9 @@ export interface Lesson {
   courseId: string;
   title: string;
   summary: string;
+  mediaType?: 'video' | 'audio' | 'flipbook';
   vimeoVideoId: string;
+  s3AudioKey?: string;
   durationSeconds: number;
   position: number;
   isPreview: boolean;
@@ -216,9 +218,18 @@ export interface CommunityComment {
   createdAt: string;
 }
 
+export interface CommunityGroup {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  isPrivate: boolean;
+}
+
 export interface CommunityPost {
   id: string;
-  spaceSlug: 'general' | 'wins' | 'accountability';
+  groupId?: string;
+  spaceSlug: string;
   authorName: string;
   authorInitials: string;
   title: string;

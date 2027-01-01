@@ -1,6 +1,7 @@
 import {
   BookOpen,
   CreditCard,
+  HardDrive,
   IndianRupee,
   Lock,
   Mail,
@@ -17,7 +18,7 @@ import { Link } from 'react-router-dom';
 import { SdaHeader } from '../components/SdaHeader';
 import { useSda } from '../context/SdaContext';
 
-type AdminTab = 'sales' | 'offers' | 'courses' | 'crm' | 'email' | 'whatsapp' | 'payments';
+type AdminTab = 'sales' | 'offers' | 'courses' | 'crm' | 'email' | 'whatsapp' | 'payments' | 'storage';
 
 export function AdminPage() {
   const {
@@ -88,6 +89,13 @@ export function AdminPage() {
   const [rzpKeyId, setRzpKeyId] = useState(String(rzpInt?.config?.key_id ?? ''));
   const [rzpMode, setRzpMode] = useState<'test' | 'live'>(
     (rzpInt?.config?.mode as 'test' | 'live') ?? 'test'
+  );
+
+  const s3Int = integrations.find((i) => i.id === 'aws_s3');
+  const [s3Bucket, setS3Bucket] = useState(String(s3Int?.config?.bucket ?? 'sda-private-media'));
+  const [s3Region, setS3Region] = useState(String(s3Int?.config?.region ?? 'ap-south-1'));
+  const [s3Cloudfront, setS3Cloudfront] = useState(
+    String(s3Int?.config?.cloudfront_domain ?? '')
   );
 
   if (user.role !== 'admin') {
@@ -209,6 +217,7 @@ export function AdminPage() {
     { id: 'email', label: 'Email (Resend)', icon: Mail },
     { id: 'whatsapp', label: 'WhatsApp (Wati)', icon: MessageCircle },
     { id: 'payments', label: 'Razorpay', icon: CreditCard },
+    { id: 'storage', label: 'AWS S3 (eBooks & Voice)', icon: HardDrive },
   ];
 
   return (
@@ -906,6 +915,64 @@ export function AdminPage() {
               className="w-full rounded-full bg-blue-600 py-2.5 text-xs font-semibold text-white"
             >
               Save Razorpay Settings
+            </button>
+          </section>
+        )}
+
+        {/* 8. AWS S3 STORAGE (EBOOKS & VOICE) */}
+        {tab === 'storage' && (
+          <section className="mt-6 max-w-xl space-y-4 rounded-[24px] border border-[#e5e5ea] bg-white p-6">
+            <h2 className="text-sm font-semibold text-[#1d1d1f]">
+              AWS S3 Private Media Storage (Non-Downloadable Flipbooks &amp; Voice)
+            </h2>
+            <p className="text-xs text-[#6e6e73]">
+              Videos stream via Vimeo; all PDFs/eBooks (Flipbook Reader) and Audio/Voice lessons
+              stream securely from your private AWS S3 bucket via the{' '}
+              <code>get-signed-media</code> Edge Function with downloads disabled.
+            </p>
+            <div>
+              <label className="block text-xs font-semibold text-[#1d1d1f]">S3 Bucket Name</label>
+              <input
+                type="text"
+                value={s3Bucket}
+                onChange={(e) => setS3Bucket(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#1d1d1f]">AWS Region</label>
+              <input
+                type="text"
+                value={s3Region}
+                onChange={(e) => setS3Region(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#1d1d1f]">
+                CloudFront Domain (optional)
+              </label>
+              <input
+                type="text"
+                placeholder="d1234abcd.cloudfront.net"
+                value={s3Cloudfront}
+                onChange={(e) => setS3Cloudfront(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await saveIntegration('aws_s3', Boolean(s3Bucket), {
+                  bucket: s3Bucket,
+                  region: s3Region,
+                  cloudfront_domain: s3Cloudfront,
+                });
+                notify('AWS S3 storage settings saved. Add AWS_ACCESS_KEY_ID & AWS_SECRET_ACCESS_KEY in Supabase Secrets.');
+              }}
+              className="w-full rounded-full bg-blue-600 py-2.5 text-xs font-semibold text-white"
+            >
+              Save AWS S3 Settings
             </button>
           </section>
         )}
