@@ -4,7 +4,9 @@ import {
   ArrowUp,
   BookOpen,
   ChevronLeft,
+  ClipboardList,
   Clock,
+  Code2,
   Copy,
   Edit3,
   Eye,
@@ -13,19 +15,67 @@ import {
   Film,
   FolderPlus,
   Headphones,
+  Image as ImageIcon,
+  Link2,
+  Paperclip,
+  PlayCircle,
   Plus,
   Save,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { useSda } from '../../context/SdaContext';
-import type { Course, FlipbookPage, FlipbookResource, Lesson, Module } from '../../types/sda';
+import type {
+  Course,
+  FlipbookPage,
+  FlipbookResource,
+  Lesson,
+  LessonMediaType,
+  LessonResourceItem,
+  Module,
+} from '../../types/sda';
 
 interface CourseBuilderPanelProps {
   onNotify: (msg: string) => void;
 }
 
 type EditorSubTab = 'details' | 'curriculum' | 'flipbooks';
+
+const MEDIA_TYPE_OPTIONS: Array<{ value: LessonMediaType; label: string }> = [
+  { value: 'video', label: 'Vimeo Video (Link or ID)' },
+  { value: 'youtube', label: 'YouTube Video (Link or ID)' },
+  { value: 'aws_video', label: 'AWS S3 / Direct Video Link' },
+  { value: 'audio', label: 'Audio / Voice (AWS S3 or Audio Link)' },
+  { value: 'embed', label: 'Embed Link (iFrame / Loom / Typeform)' },
+  { value: 'image', label: 'Image (Upload or URL)' },
+  { value: 'pdf', label: 'PDF Document (Upload or AWS S3 Link)' },
+  { value: 'article', label: 'Article / Written Chapter' },
+  { value: 'assignment', label: 'Assignment / Worksheet' },
+  { value: 'flipbook', label: 'Flipbook Reading' },
+];
+
+function LessonTypeIcon({ type }: { type?: LessonMediaType }) {
+  switch (type) {
+    case 'audio':
+      return <Headphones className="h-4 w-4 text-purple-600" />;
+    case 'youtube':
+      return <PlayCircle className="h-4 w-4 text-red-600" />;
+    case 'embed':
+      return <Code2 className="h-4 w-4 text-indigo-600" />;
+    case 'image':
+      return <ImageIcon className="h-4 w-4 text-emerald-600" />;
+    case 'pdf':
+      return <FileText className="h-4 w-4 text-rose-600" />;
+    case 'article':
+      return <BookOpen className="h-4 w-4 text-sky-600" />;
+    case 'assignment':
+      return <ClipboardList className="h-4 w-4 text-amber-600" />;
+    case 'flipbook':
+      return <BookOpen className="h-4 w-4 text-amber-600" />;
+    default:
+      return <Film className="h-4 w-4 text-blue-600" />;
+  }
+}
 
 export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
   const {
@@ -48,6 +98,8 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
   const [subTab, setSubTab] = useState<EditorSubTab>('curriculum');
   const [saving, setSaving] = useState(false);
   const [uploadingThumb, setUploadingThumb] = useState(false);
+  const [uploadingLessonFile, setUploadingLessonFile] = useState(false);
+  const [uploadingResourceFile, setUploadingResourceFile] = useState(false);
 
   // Course form state
   const [cTitle, setCTitle] = useState('');
@@ -69,15 +121,23 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
   const [lessonModuleId, setLessonModuleId] = useState<string>('');
   const [lTitle, setLTitle] = useState('');
   const [lSummary, setLSummary] = useState('');
-  const [lMediaType, setLMediaType] = useState<'video' | 'audio' | 'flipbook'>('video');
+  const [lMediaType, setLMediaType] = useState<LessonMediaType>('video');
   const [lVimeoId, setLVimeoId] = useState('76979871');
   const [lS3AudioKey, setLS3AudioKey] = useState('');
+  const [lMediaUrl, setLMediaUrl] = useState('');
+  const [lArticleContent, setLArticleContent] = useState('');
+  const [lResources, setLResources] = useState<LessonResourceItem[]>([]);
   const [lDurationMins, setLDurationMins] = useState('10');
   const [lPosition, setLPosition] = useState(1);
   const [lIsPreview, setLIsPreview] = useState(false);
   const [lDripDay, setLDripDay] = useState('0');
   const [lAssignmentPrompt, setLAssignmentPrompt] = useState('');
   const [lTakeawaysText, setLTakeawaysText] = useState('');
+
+  // Add resource inline form inside lesson modal
+  const [resTitle, setResTitle] = useState('');
+  const [resSourceType, setResSourceType] = useState<'upload' | 'aws' | 'embed'>('upload');
+  const [resUrlOrKey, setResUrlOrKey] = useState('');
 
   // Flipbook editor state
   const [editingFlipbookId, setEditingFlipbookId] = useState<string | null>(null);
@@ -207,6 +267,63 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
     }
   };
 
+  const handleLessonFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingLessonFile(true);
+    try {
+      const url = await uploadPublicAsset(file, 'lesson-assets');
+      setLMediaUrl(url);
+      onNotify(`Uploaded "${file.name}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setUploadingLessonFile(false);
+    }
+  };
+
+  const handleResourceFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingResourceFile(true);
+    try {
+      const url = await uploadPublicAsset(file, 'lesson-resources');
+      const title = resTitle.trim() || file.name;
+      setLResources((prev) => [
+        ...prev,
+        {
+          id: `lres-${Date.now()}`,
+          title,
+          sourceType: 'upload',
+          urlOrKey: url,
+          fileType: file.type || file.name.split('.').pop(),
+        },
+      ]);
+      setResTitle('');
+      setResUrlOrKey('');
+      onNotify(`Attached resource "${title}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Resource upload failed');
+    } finally {
+      setUploadingResourceFile(false);
+    }
+  };
+
+  const handleAddManualResource = () => {
+    if (!resTitle.trim() || !resUrlOrKey.trim()) return;
+    setLResources((prev) => [
+      ...prev,
+      {
+        id: `lres-${Date.now()}`,
+        title: resTitle.trim(),
+        sourceType: resSourceType,
+        urlOrKey: resUrlOrKey.trim(),
+      },
+    ]);
+    setResTitle('');
+    setResUrlOrKey('');
+  };
+
   // Module actions
   const handleAddModule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -284,12 +401,18 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
     setLMediaType('video');
     setLVimeoId('76979871');
     setLS3AudioKey('');
+    setLMediaUrl('');
+    setLArticleContent('');
+    setLResources([]);
     setLDurationMins('10');
     setLPosition(mod.lessons.length + 1);
     setLIsPreview(false);
     setLDripDay('0');
     setLAssignmentPrompt('');
     setLTakeawaysText('');
+    setResTitle('');
+    setResSourceType('upload');
+    setResUrlOrKey('');
     setLessonModalOpen(true);
   };
 
@@ -301,12 +424,18 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
     setLMediaType(lesson.mediaType ?? 'video');
     setLVimeoId(lesson.vimeoVideoId ?? '');
     setLS3AudioKey(lesson.s3AudioKey ?? '');
+    setLMediaUrl(lesson.mediaUrl ?? '');
+    setLArticleContent(lesson.articleContent ?? '');
+    setLResources(lesson.resources ?? []);
     setLDurationMins(String(Math.max(1, Math.round((lesson.durationSeconds || 600) / 60))));
     setLPosition(lesson.position);
     setLIsPreview(lesson.isPreview);
     setLDripDay(String(lesson.dripDay ?? 0));
     setLAssignmentPrompt(lesson.assignmentPrompt ?? '');
     setLTakeawaysText((lesson.keyTakeaways ?? []).join('\n'));
+    setResTitle('');
+    setResSourceType('upload');
+    setResUrlOrKey('');
     setLessonModalOpen(true);
   };
 
@@ -327,7 +456,10 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
         summary: lSummary.trim(),
         mediaType: lMediaType,
         vimeoVideoId: lMediaType === 'video' ? lVimeoId.trim() || '76979871' : '',
-        s3AudioKey: lMediaType === 'audio' ? lS3AudioKey.trim() : undefined,
+        s3AudioKey: lMediaType === 'audio' ? lS3AudioKey.trim() || undefined : undefined,
+        mediaUrl: lMediaUrl.trim() || undefined,
+        articleContent: lMediaType === 'article' ? lArticleContent.trim() || undefined : undefined,
+        resources: lResources,
         durationSeconds: Math.max(60, (Number(lDurationMins) || 10) * 60),
         position: lPosition,
         isPreview: lIsPreview,
@@ -336,9 +468,9 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
         keyTakeaways: takeaways,
       });
       setLessonModalOpen(false);
-      onNotify(editingLessonId ? 'Lesson updated.' : 'Lesson added.');
+      onNotify(editingLessonId ? 'Chapter updated.' : 'Chapter added.');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to save lesson');
+      onNotify(err instanceof Error ? err.message : 'Failed to save chapter');
     } finally {
       setSaving(false);
     }
@@ -362,20 +494,20 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
         position: a.position,
       });
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to reorder lesson');
+      onNotify(err instanceof Error ? err.message : 'Failed to reorder chapter');
     } finally {
       setSaving(false);
     }
   };
 
   const handleDeleteLesson = async (lesson: Lesson) => {
-    if (!window.confirm(`Delete lesson "${lesson.title}"?`)) return;
+    if (!window.confirm(`Delete chapter "${lesson.title}"?`)) return;
     setSaving(true);
     try {
       await deleteLesson(lesson.id);
-      onNotify(`Deleted lesson "${lesson.title}".`);
+      onNotify(`Deleted chapter "${lesson.title}".`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to delete lesson');
+      onNotify(err instanceof Error ? err.message : 'Failed to delete chapter');
     } finally {
       setSaving(false);
     }
@@ -451,7 +583,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
           <div>
             <h2 className="text-lg font-bold text-slate-900">Courses & Curriculum Builder</h2>
             <p className="mt-0.5 text-sm text-slate-500">
-              Create courses, organize sections & lessons (Vimeo video, AWS S3 voice, drip days, assignments), and build Wolki-style flipbooks.
+              Create courses, organize sections & chapters (Vimeo, YouTube, AWS S3, Audio, Embed, Image, PDF, Article, Assignment) with per-chapter resources.
             </p>
           </div>
           <button
@@ -508,7 +640,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                     </p>
                     <div className="mt-2 flex flex-wrap gap-3 text-xs text-slate-500">
                       <span>{course.modules.length} sections</span>
-                      <span>{lessonCount} lessons</span>
+                      <span>{lessonCount} chapters</span>
                       <span>{fbCount} flipbooks</span>
                     </div>
                   </div>
@@ -562,7 +694,6 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
   // COURSE EDITOR VIEW
   return (
     <div className="space-y-6">
-      {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5">
         <div className="flex items-center gap-3">
           <button
@@ -583,7 +714,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
             {!isCreatingNew && activeCourse && (
               <p className="text-xs text-slate-500">
                 {activeCourse.modules.length} sections ·{' '}
-                {activeCourse.modules.reduce((acc, m) => acc + m.lessons.length, 0)} lessons ·{' '}
+                {activeCourse.modules.reduce((acc, m) => acc + m.lessons.length, 0)} chapters ·{' '}
                 {courseFlipbooks.length} flipbooks
               </p>
             )}
@@ -710,9 +841,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                 type="button"
                 onClick={() => setCPublished((v) => !v)}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                  cPublished
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-200 text-slate-700'
+                  cPublished ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'
                 }`}
               >
                 {cPublished ? 'Published' : 'Draft'}
@@ -736,7 +865,6 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
       {/* SUB-TAB: CURRICULUM */}
       {!isCreatingNew && activeCourse && subTab === 'curriculum' && (
         <div className="space-y-4">
-          {/* Add Section Bar */}
           <form
             onSubmit={handleAddModule}
             className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4"
@@ -762,7 +890,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
               <p className="text-sm font-semibold text-slate-700">No sections yet</p>
               <p className="mt-1 text-xs text-slate-500">
-                Add your first section above, then add video, audio, or flipbook lessons inside it.
+                Add your first section above, then add chapters inside it.
               </p>
             </div>
           ) : (
@@ -847,16 +975,15 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                       className="ml-1 inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      Add Lesson
+                      Add Chapter
                     </button>
                   </div>
                 </div>
 
-                {/* Lessons inside section */}
                 <div className="divide-y divide-slate-100">
                   {mod.lessons.length === 0 ? (
                     <div className="px-5 py-4 text-xs text-slate-400">
-                      No lessons in this section yet. Click "Add Lesson" to add video, voice, or flipbook content.
+                      No chapters in this section yet. Click "Add Chapter" to add video, YouTube, AWS S3, audio, embed, image, PDF, article, or assignment content.
                     </div>
                   ) : (
                     mod.lessons.map((les, lIdx) => (
@@ -866,19 +993,16 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
-                            {les.mediaType === 'audio' ? (
-                              <Headphones className="h-4 w-4 text-purple-600" />
-                            ) : les.mediaType === 'flipbook' ? (
-                              <BookOpen className="h-4 w-4 text-amber-600" />
-                            ) : (
-                              <Film className="h-4 w-4 text-blue-600" />
-                            )}
+                            <LessonTypeIcon type={les.mediaType} />
                           </span>
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <p className="truncate text-sm font-semibold text-slate-900">
                                 {lIdx + 1}. {les.title}
                               </p>
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
+                                {les.mediaType ?? 'video'}
+                              </span>
                               {les.isPreview && (
                                 <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
                                   Free Preview
@@ -889,19 +1013,22 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                                   <Clock className="h-2.5 w-2.5" /> Day {les.dripDay}
                                 </span>
                               )}
-                              {les.assignmentPrompt && (
-                                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                                  Assignment
+                              {(les.resources?.length ?? 0) > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                                  <Paperclip className="h-2.5 w-2.5" /> {les.resources?.length} resources
                                 </span>
                               )}
                             </div>
-                            <p className="text-xs text-slate-500">
+                            <p className="truncate text-xs text-slate-500">
                               {les.mediaType === 'audio'
-                                ? `AWS S3 Audio: ${les.s3AudioKey || 'Not set'}`
-                                : les.mediaType === 'flipbook'
-                                  ? 'Flipbook Reading Lesson'
-                                  : `Vimeo ID: ${les.vimeoVideoId || 'Not set'}`}{' '}
-                              · {Math.round((les.durationSeconds || 600) / 60)} min
+                                ? `Audio: ${les.s3AudioKey || les.mediaUrl || 'Not set'}`
+                                : les.mediaType === 'video'
+                                  ? `Vimeo: ${les.vimeoVideoId || 'Not set'}`
+                                  : les.mediaUrl
+                                    ? les.mediaUrl
+                                    : les.summary || 'Chapter content'}
+                              {' · '}
+                              {Math.round((les.durationSeconds || 600) / 60)} min
                             </p>
                           </div>
                         </div>
@@ -948,16 +1075,16 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
         </div>
       )}
 
-      {/* SUB-TAB: FLIPBOOKS */}
+      {/* SUB-TAB: FLIPBOOKS (Course-scoped, not shown in /resources) */}
       {!isCreatingNew && activeCourse && subTab === 'flipbooks' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-5">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Protected Flipbook eBooks (Wolki-style)
+                Course Flipbook eBooks (Wolki-style)
               </h3>
               <p className="text-xs text-slate-500">
-                Non-downloadable, browser-rendered flipbooks linked to this course and visible in Resources.
+                Non-downloadable, in-course flipbooks attached exclusively to this course.
               </p>
             </div>
             <button
@@ -1017,16 +1144,16 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
         </div>
       )}
 
-      {/* LESSON EDITOR MODAL */}
+      {/* CHAPTER / LESSON EDITOR MODAL */}
       {lessonModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveLesson}
-            className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 my-8"
+            className="w-full max-w-3xl rounded-2xl bg-white p-6 shadow-2xl space-y-4 my-8 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-base font-bold text-slate-900">
-                {editingLessonId ? 'Edit Lesson' : 'Add New Lesson'}
+                {editingLessonId ? 'Edit Chapter' : 'Add New Chapter'}
               </h3>
               <button
                 type="button"
@@ -1039,7 +1166,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
 
             <div className="grid gap-4 md:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Lesson Title</label>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Chapter Title</label>
                 <input
                   required
                   value={lTitle}
@@ -1049,31 +1176,90 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Media Type</label>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Chapter Content / Media Type
+                </label>
                 <select
                   value={lMediaType}
-                  onChange={(e) =>
-                    setLMediaType(e.target.value as 'video' | 'audio' | 'flipbook')
-                  }
+                  onChange={(e) => setLMediaType(e.target.value as LessonMediaType)}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white"
                 >
-                  <option value="video">Video (Vimeo Watermarked)</option>
-                  <option value="audio">Voice / Audio (AWS S3)</option>
-                  <option value="flipbook">Flipbook Reading</option>
+                  {MEDIA_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
 
+            {/* DYNAMIC MEDIA INPUTS BY TYPE */}
             {lMediaType === 'video' && (
               <div className="grid gap-4 md:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Vimeo Video ID
+                    Vimeo Video Link or ID
                   </label>
                   <input
                     value={lVimeoId}
                     onChange={(e) => setLVimeoId(e.target.value)}
-                    placeholder="76979871"
+                    placeholder="76979871 or https://vimeo.com/76979871"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Duration (Minutes)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={lDurationMins}
+                    onChange={(e) => setLDurationMins(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+            )}
+
+            {lMediaType === 'youtube' && (
+              <div className="grid gap-4 md:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    YouTube Video Link or ID
+                  </label>
+                  <input
+                    value={lMediaUrl}
+                    onChange={(e) => setLMediaUrl(e.target.value)}
+                    placeholder="https://www.youtube.com/watch?v=... or youtu.be/..."
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Duration (Minutes)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={lDurationMins}
+                    onChange={(e) => setLDurationMins(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+            )}
+
+            {lMediaType === 'aws_video' && (
+              <div className="grid gap-4 md:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    AWS S3 Video Key or Direct MP4 Link
+                  </label>
+                  <input
+                    value={lMediaUrl}
+                    onChange={(e) => setLMediaUrl(e.target.value)}
+                    placeholder="https://cdn.example.com/videos/ch1.mp4 or s3://..."
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                   />
                 </div>
@@ -1107,27 +1293,221 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Duration (Minutes)
+                    Or External Audio URL
                   </label>
                   <input
-                    type="number"
-                    min={1}
-                    value={lDurationMins}
-                    onChange={(e) => setLDurationMins(e.target.value)}
+                    value={lMediaUrl}
+                    onChange={(e) => setLMediaUrl(e.target.value)}
+                    placeholder="https://cdn.example.com/audio/ep1.mp3"
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
                   />
                 </div>
               </div>
             )}
 
+            {lMediaType === 'embed' && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Embed URL (Loom, Miro, Gamma, Typeform, etc.)
+                </label>
+                <input
+                  value={lMediaUrl}
+                  onChange={(e) => setLMediaUrl(e.target.value)}
+                  placeholder="https://www.loom.com/embed/..."
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+
+            {lMediaType === 'image' && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Chapter Image (Upload from Computer or Paste URL)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={lMediaUrl}
+                    onChange={(e) => setLMediaUrl(e.target.value)}
+                    placeholder="https://... or upload image"
+                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingLessonFile ? 'Uploading...' : 'Upload Image'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleLessonFileUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {lMediaType === 'pdf' && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Chapter PDF (Upload from Computer or Paste AWS S3 / PDF URL)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={lMediaUrl}
+                    onChange={(e) => setLMediaUrl(e.target.value)}
+                    placeholder="https://... or s3://bucket/file.pdf"
+                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingLessonFile ? 'Uploading...' : 'Upload PDF'}
+                    <input
+                      type="file"
+                      accept="application/pdf"
+                      onChange={handleLessonFileUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {lMediaType === 'article' && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Article Content
+                </label>
+                <textarea
+                  rows={5}
+                  value={lArticleContent}
+                  onChange={(e) => setLArticleContent(e.target.value)}
+                  placeholder="Write or paste the full chapter article here..."
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+            )}
+
+            {lMediaType === 'assignment' && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Assignment Brief / Reference File (Optional Upload or URL)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={lMediaUrl}
+                    onChange={(e) => setLMediaUrl(e.target.value)}
+                    placeholder="Optional worksheet PDF/doc URL"
+                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                  />
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingLessonFile ? 'Uploading...' : 'Upload File'}
+                    <input type="file" onChange={handleLessonFileUpload} className="hidden" />
+                  </label>
+                </div>
+              </div>
+            )}
+
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Lesson Summary</label>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Chapter Summary</label>
               <textarea
                 rows={2}
                 value={lSummary}
                 onChange={(e) => setLSummary(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
               />
+            </div>
+
+            {/* PER-CHAPTER RESOURCES SECTION */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Paperclip className="h-4 w-4 text-blue-600" />
+                  <span className="text-xs font-bold text-slate-900">
+                    Chapter Resources ({lResources.length})
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  Upload from computer, AWS S3 link, or Embed/External link
+                </span>
+              </div>
+
+              {lResources.length > 0 && (
+                <div className="space-y-2">
+                  {lResources.map((r) => (
+                    <div
+                      key={r.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+                            {r.sourceType}
+                          </span>
+                          <span className="font-semibold text-slate-900 truncate">{r.title}</span>
+                        </div>
+                        <p className="truncate text-[11px] text-slate-400">{r.urlOrKey}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLResources((prev) => prev.filter((item) => item.id !== r.id))
+                        }
+                        className="rounded p-1 text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid gap-2 sm:grid-cols-[1fr_140px]">
+                <input
+                  value={resTitle}
+                  onChange={(e) => setResTitle(e.target.value)}
+                  placeholder="Resource Title (e.g., Reflection Sheet)"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                />
+                <select
+                  value={resSourceType}
+                  onChange={(e) =>
+                    setResSourceType(e.target.value as 'upload' | 'aws' | 'embed')
+                  }
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="upload">Upload File</option>
+                  <option value="aws">AWS S3 Link</option>
+                  <option value="embed">Embed / URL</option>
+                </select>
+              </div>
+
+              {resSourceType === 'upload' ? (
+                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                  <Upload className="h-3.5 w-3.5 text-blue-600" />
+                  {uploadingResourceFile ? 'Uploading resource...' : 'Choose file from computer to attach'}
+                  <input type="file" onChange={handleResourceFileUpload} className="hidden" />
+                </label>
+              ) : (
+                <div className="flex gap-2">
+                  <input
+                    value={resUrlOrKey}
+                    onChange={(e) => setResUrlOrKey(e.target.value)}
+                    placeholder={
+                      resSourceType === 'aws'
+                        ? 'AWS S3 key or CloudFront URL'
+                        : 'https://... embed or external link'
+                    }
+                    className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddManualResource}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                  >
+                    <Link2 className="h-3.5 w-3.5" /> Add
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
@@ -1145,8 +1525,8 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
               </div>
               <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2">
                 <div>
-                  <p className="text-xs font-semibold text-slate-900">Free Preview Lesson</p>
-                  <p className="text-[11px] text-slate-500">Allow non-enrolled visitors to watch</p>
+                  <p className="text-xs font-semibold text-slate-900">Free Preview Chapter</p>
+                  <p className="text-[11px] text-slate-500">Allow non-enrolled visitors to view</p>
                 </div>
                 <input
                   type="checkbox"
@@ -1174,7 +1554,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                 Key Takeaways (One per line)
               </label>
               <textarea
-                rows={3}
+                rows={2}
                 value={lTakeawaysText}
                 onChange={(e) => setLTakeawaysText(e.target.value)}
                 placeholder="Put your phone in another room&#10;Ask one open-ended question"
@@ -1195,7 +1575,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                 disabled={saving}
                 className="rounded-xl bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
               >
-                {saving ? 'Saving...' : 'Save Lesson'}
+                {saving ? 'Saving...' : 'Save Chapter'}
               </button>
             </div>
           </form>
@@ -1253,7 +1633,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
               <input
                 value={fbDescription}
                 onChange={(e) => setFbDescription(e.target.value)}
-                placeholder="Short summary for students in Resources"
+                placeholder="Short summary for students"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
               />
             </div>
@@ -1292,9 +1672,7 @@ export function CourseBuilderPanel({ onNotify }: CourseBuilderPanelProps) {
                     {fbPages.length > 1 && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setFbPages((prev) => prev.filter((_, i) => i !== idx))
-                        }
+                        onClick={() => setFbPages((prev) => prev.filter((_, i) => i !== idx))}
                         className="text-xs font-semibold text-red-600"
                       >
                         Remove

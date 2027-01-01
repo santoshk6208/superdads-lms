@@ -6,8 +6,11 @@ import {
   Circle,
   Clock,
   Compass,
+  ExternalLink,
+  FileText,
   Lock,
   MessageSquare,
+  Paperclip,
   Send,
   Share2,
   Trophy,
@@ -19,6 +22,13 @@ import { ProtectedAudioPlayer } from '../components/ProtectedAudioPlayer';
 import { ProtectedVimeoPlayer } from '../components/ProtectedVimeoPlayer';
 import { SdaHeader } from '../components/SdaHeader';
 import { useSda } from '../context/SdaContext';
+
+function extractYouTubeId(input?: string): string {
+  if (!input) return '';
+  const trimmed = input.trim();
+  const match = trimmed.match(/(?:v=|youtu\.be\/|embed\/)([A-Za-z0-9_-]{6,})/);
+  return match ? match[1] : trimmed;
+}
 
 export function CirclePlayerPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -176,11 +186,89 @@ export function CirclePlayerPage() {
             activeLesson.mediaType === 'audio' ? (
               <ProtectedAudioPlayer
                 title={activeLesson.title}
-                s3AudioKey={activeLesson.s3AudioKey ?? 'audio/lesson.mp3'}
+                s3AudioKey={activeLesson.s3AudioKey ?? activeLesson.mediaUrl ?? 'audio/lesson.mp3'}
                 durationSeconds={activeLesson.durationSeconds}
                 watermarkEmail={user.email}
                 watermarkUserId={user.id}
               />
+            ) : activeLesson.mediaType === 'youtube' ? (
+              <div className="aspect-video w-full overflow-hidden rounded-[22px] border border-[#e5e5ea] bg-black">
+                <iframe
+                  title={activeLesson.title}
+                  src={`https://www.youtube.com/embed/${extractYouTubeId(activeLesson.mediaUrl)}?rel=0`}
+                  className="h-full w-full"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              </div>
+            ) : activeLesson.mediaType === 'aws_video' ? (
+              <div
+                onContextMenu={(e) => e.preventDefault()}
+                className="aspect-video w-full overflow-hidden rounded-[22px] border border-[#e5e5ea] bg-black"
+              >
+                <video
+                  controls
+                  controlsList="nodownload"
+                  src={activeLesson.mediaUrl}
+                  onEnded={handleMarkCompleteAndNext}
+                  className="h-full w-full"
+                />
+              </div>
+            ) : activeLesson.mediaType === 'embed' ? (
+              <div className="aspect-video w-full overflow-hidden rounded-[22px] border border-[#e5e5ea] bg-white">
+                <iframe
+                  title={activeLesson.title}
+                  src={activeLesson.mediaUrl}
+                  className="h-full w-full"
+                  allowFullScreen
+                />
+              </div>
+            ) : activeLesson.mediaType === 'image' ? (
+              <div
+                onContextMenu={(e) => e.preventDefault()}
+                className="overflow-hidden rounded-[22px] border border-[#e5e5ea] bg-white p-3"
+              >
+                <img
+                  src={activeLesson.mediaUrl}
+                  alt={activeLesson.title}
+                  className="max-h-[540px] w-full rounded-2xl object-contain bg-slate-50"
+                />
+              </div>
+            ) : activeLesson.mediaType === 'pdf' ? (
+              <div
+                onContextMenu={(e) => e.preventDefault()}
+                className="h-[600px] w-full overflow-hidden rounded-[22px] border border-[#e5e5ea] bg-white"
+              >
+                <iframe
+                  title={activeLesson.title}
+                  src={`${activeLesson.mediaUrl ?? ''}#toolbar=0&navpanes=0`}
+                  className="h-full w-full"
+                />
+              </div>
+            ) : activeLesson.mediaType === 'article' ? (
+              <article className="rounded-[22px] border border-[#e5e5ea] bg-white p-7 sm:p-9">
+                <div className="prose prose-sm max-w-none whitespace-pre-wrap text-[#1d1d1f] leading-relaxed">
+                  {activeLesson.articleContent || activeLesson.summary || 'Article content coming soon.'}
+                </div>
+              </article>
+            ) : activeLesson.mediaType === 'assignment' ? (
+              <div className="rounded-[22px] border border-amber-200 bg-amber-50/60 p-7">
+                <h2 className="text-base font-semibold text-[#1d1d1f]">Chapter Assignment</h2>
+                <p className="mt-2 text-xs leading-relaxed text-[#6e6e73]">
+                  {activeLesson.assignmentPrompt || activeLesson.summary}
+                </p>
+                {activeLesson.mediaUrl && (
+                  <a
+                    href={activeLesson.mediaUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-[#1d1d1f] border border-[#e5e5ea] hover:bg-slate-50"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-blue-600" />
+                    Open Assignment Worksheet
+                  </a>
+                )}
+              </div>
             ) : (
               <ProtectedVimeoPlayer
                 vimeoVideoId={activeLesson.vimeoVideoId}
@@ -262,6 +350,36 @@ export function CirclePlayerPage() {
               ))}
             </ul>
           </div>
+
+          {unlocked && (activeLesson.resources?.length ?? 0) > 0 && (
+            <div className="rounded-[22px] border border-[#e5e5ea] bg-white p-6">
+              <div className="flex items-center gap-2">
+                <Paperclip className="h-4 w-4 text-blue-600" />
+                <h2 className="text-sm font-semibold text-[#1d1d1f]">
+                  Chapter Resources ({activeLesson.resources?.length})
+                </h2>
+              </div>
+              <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+                {activeLesson.resources?.map((res) => (
+                  <a
+                    key={res.id}
+                    href={res.urlOrKey}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center justify-between gap-3 rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-4 py-3 text-xs transition hover:border-blue-300 hover:bg-blue-50/40"
+                  >
+                    <div className="min-w-0">
+                      <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#6e6e73]">
+                        {res.sourceType}
+                      </span>
+                      <p className="mt-1 truncate font-semibold text-[#1d1d1f]">{res.title}</p>
+                    </div>
+                    <ExternalLink className="h-4 w-4 shrink-0 text-blue-600" />
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Phase 2: Lesson Assignment Box */}
           {unlocked && activeLesson.assignmentPrompt && (

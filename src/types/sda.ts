@@ -24,15 +24,51 @@ export interface Contact {
   createdAt: string;
 }
 
+export type LessonMediaType =
+  | 'video'
+  | 'youtube'
+  | 'aws_video'
+  | 'audio'
+  | 'embed'
+  | 'image'
+  | 'pdf'
+  | 'article'
+  | 'assignment'
+  | 'flipbook';
+
+export interface LessonResourceItem {
+  id: string;
+  title: string;
+  sourceType: 'upload' | 'aws' | 'embed';
+  urlOrKey: string;
+  fileType?: string;
+}
+
+export interface CommunityResource {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  url: string;
+  thumbnailUrl?: string;
+  sourceType: 'community' | 'external' | 'affiliate';
+  badgeText?: string;
+  isPublished: boolean;
+  position: number;
+}
+
 export interface Lesson {
   id: string;
   moduleId: string;
   courseId: string;
   title: string;
   summary: string;
-  mediaType?: 'video' | 'audio' | 'flipbook';
+  mediaType?: LessonMediaType;
   vimeoVideoId: string;
   s3AudioKey?: string;
+  mediaUrl?: string;
+  articleContent?: string;
+  resources?: LessonResourceItem[];
   durationSeconds: number;
   position: number;
   isPreview: boolean;

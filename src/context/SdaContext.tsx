@@ -12,6 +12,7 @@ import type {
   CommissionEntry,
   CommunityGroup,
   CommunityPost,
+  CommunityResource,
   Contact,
   CountdownTimer,
   Coupon,
@@ -19,7 +20,9 @@ import type {
   Entitlement,
   FlipbookResource,
   LeaderboardEntry,
+  LessonMediaType,
   LessonProgress,
+  LessonResourceItem,
   LiveEvent,
   Membership,
   Offer,
@@ -54,6 +57,7 @@ interface SdaContextValue {
   allProfiles: UserProfile[];
   courses: Course[];
   flipbooks: FlipbookResource[];
+  communityResources: CommunityResource[];
   memberships: Membership[];
   offers: Offer[];
   coupons: Coupon[];
@@ -140,9 +144,12 @@ interface SdaContextValue {
     courseId: string;
     title: string;
     summary: string;
-    mediaType: 'video' | 'audio' | 'flipbook';
+    mediaType: LessonMediaType;
     vimeoVideoId: string;
     s3AudioKey?: string;
+    mediaUrl?: string;
+    articleContent?: string;
+    resources?: LessonResourceItem[];
     durationSeconds: number;
     position: number;
     isPreview: boolean;
@@ -160,6 +167,8 @@ interface SdaContextValue {
     pages: FlipbookResource['pages'];
   }) => Promise<string>;
   deleteFlipbook: (flipbookId: string) => Promise<void>;
+  saveCommunityResource: (input: Omit<CommunityResource, 'id'> & { id?: string }) => Promise<string>;
+  deleteCommunityResource: (id: string) => Promise<void>;
   grantOrRevokeOfferAccess: (targetUserId: string, offerId: string, action: 'grant' | 'revoke') => Promise<void>;
   saveIntegration: (id: IntegrationSetting['id'], isEnabled: boolean, config: Record<string, unknown>) => Promise<void>;
   dispatchCommunication: (input: {
@@ -215,6 +224,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const [allProfiles, setAllProfiles] = useState<UserProfile[]>([]);
   const [courses, setCourses] = useState<Course[]>(() => sdaService.getCourses());
   const [flipbooks, setFlipbooks] = useState<FlipbookResource[]>(() => sdaService.getFlipbooks());
+  const [communityResources, setCommunityResources] = useState<CommunityResource[]>([]);
   const [memberships] = useState<Membership[]>(() => sdaService.getMemberships());
   const [offers, setOffers] = useState<Offer[]>(() => sdaService.getOffers());
   const [coupons, setCoupons] = useState<Coupon[]>(() => sdaService.getCoupons());
@@ -265,8 +275,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const loadSupabaseData = useCallback(async (uid: string | null) => {
     if (!supabase) return;
 
-    // 1. Public Catalog: Courses -> Modules -> Lessons, Offers -> Plans -> Items, Checkout Pages, Coupons, Site Settings, Flipbooks
-    const [cRes, mRes, lRes, oRes, pRes, oiRes, cpRes, coupRes, ssRes, fbRes] = await Promise.all([
+    // 1. Public Catalog: Courses -> Modules -> Lessons, Offers -> Plans -> Items, Checkout Pages, Coupons, Site Settings, Flipbooks, Community Resources
+    const [cRes, mRes, lRes, oRes, pRes, oiRes, cpRes, coupRes, ssRes, fbRes, crRes] = await Promise.all([
       supabase.from('courses').select('*').order('created_at'),
       supabase.from('modules').select('*').order('position'),
       supabase.from('lessons').select('*').order('position'),
@@ -277,6 +287,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       supabase.from('coupons').select('*'),
       supabase.from('site_settings').select('*').eq('id', 'default').maybeSingle(),
       supabase.from('flipbook_resources').select('*').order('created_at'),
+      supabase.from('community_resources').select('*').order('position'),
     ]);
 
     if (ssRes.data) {
@@ -302,6 +313,23 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       setFlipbooks(mappedFlipbooks);
     }
 
+    if (crRes.data) {
+      setCommunityResources(
+        crRes.data.map((r) => ({
+          id: r.id,
+          title: r.title,
+          description: r.description ?? '',
+          category: r.category ?? 'Community',
+          url: r.url,
+          thumbnailUrl: r.thumbnail_url ?? undefined,
+          sourceType: (r.source_type as 'community' | 'external' | 'affiliate') ?? 'community',
+          badgeText: r.badge_text ?? undefined,
+          isPublished: Boolean(r.is_published),
+          position: r.position ?? 1,
+        }))
+      );
+    }
+
     if (cRes.data) {
       const mappedCourses: Course[] = cRes.data.map((c) => {
         const mods = (mRes.data ?? [])
@@ -319,9 +347,12 @@ export function SdaProvider({ children }: { children: ReactNode }) {
                 courseId: l.course_id,
                 title: l.title,
                 summary: l.summary ?? '',
-                mediaType: (l.media_type as 'video' | 'audio' | 'flipbook') ?? 'video',
+                mediaType: (l.media_type as LessonMediaType) ?? 'video',
                 vimeoVideoId: l.vimeo_video_id ?? '',
                 s3AudioKey: l.s3_audio_key ?? undefined,
+                mediaUrl: l.media_url ?? undefined,
+                articleContent: l.article_content ?? undefined,
+                resources: Array.isArray(l.resources) ? (l.resources as LessonResourceItem[]) : [],
                 durationSeconds: l.duration_seconds ?? 600,
                 position: l.position,
                 isPreview: Boolean(l.is_preview),
@@ -1307,6 +1338,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         media_type: input.mediaType,
         vimeo_video_id: input.vimeoVideoId.trim(),
         s3_audio_key: input.s3AudioKey?.trim() || null,
+        media_url: input.mediaUrl?.trim() || null,
+        article_content: input.articleContent?.trim() || null,
+        resources: input.resources ?? [],
         duration_seconds: input.durationSeconds,
         position: input.position,
         is_preview: input.isPreview,
@@ -1406,6 +1440,57 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       return;
     }
     setFlipbooks((prev) => prev.filter((f) => f.id !== flipbookId));
+  };
+
+  const saveCommunityResource: SdaContextValue['saveCommunityResource'] = async (input) => {
+    if (isSupabaseConfigured && supabase) {
+      const payload = {
+        title: input.title.trim(),
+        description: input.description.trim(),
+        category: input.category.trim() || 'Community',
+        url: input.url.trim(),
+        thumbnail_url: input.thumbnailUrl?.trim() || null,
+        source_type: input.sourceType,
+        badge_text: input.badgeText?.trim() || null,
+        is_published: input.isPublished,
+        position: input.position,
+      };
+      if (input.id) {
+        const { error } = await supabase
+          .from('community_resources')
+          .update(payload)
+          .eq('id', input.id);
+        if (error) throw error;
+        await loadSupabaseData(user.id);
+        return input.id;
+      }
+      const { data, error } = await supabase
+        .from('community_resources')
+        .insert(payload)
+        .select('id')
+        .single();
+      if (error || !data) throw error ?? new Error('Failed to create resource');
+      await loadSupabaseData(user.id);
+      return data.id;
+    }
+
+    const id = input.id ?? `res-${Date.now()}`;
+    setCommunityResources((prev) => {
+      const exists = prev.some((r) => r.id === id);
+      if (exists) return prev.map((r) => (r.id === id ? { ...input, id } : r));
+      return [...prev, { ...input, id }];
+    });
+    return id;
+  };
+
+  const deleteCommunityResource: SdaContextValue['deleteCommunityResource'] = async (id) => {
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.from('community_resources').delete().eq('id', id);
+      if (error) throw error;
+      await loadSupabaseData(user.id);
+      return;
+    }
+    setCommunityResources((prev) => prev.filter((r) => r.id !== id));
   };
 
   const grantOrRevokeOfferAccess = async (
@@ -1655,6 +1740,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         allProfiles,
         courses,
         flipbooks,
+        communityResources,
         memberships,
         offers,
         coupons,
@@ -1704,6 +1790,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         deleteLesson,
         saveFlipbook,
         deleteFlipbook,
+        saveCommunityResource,
+        deleteCommunityResource,
         grantOrRevokeOfferAccess,
         saveIntegration,
         dispatchCommunication,
