@@ -185,6 +185,8 @@ interface SdaContextValue {
   toggleLikePost: (postId: string) => void;
   addCommentToPost: (postId: string, body: string) => void;
   toggleEventRsvp: (eventId: string) => void;
+  addEvent: (input: Omit<LiveEvent, 'id' | 'rsvpCount' | 'rsvpedByMe'>) => void;
+  deleteEvent: (eventId: string) => void;
   submitAssignment: (lessonId: string, responseText: string) => void;
   toggleAutomation: (ruleId: string) => void;
   sendBroadcast: (input: Omit<Broadcast, 'id' | 'sentAt'>) => void;
@@ -1703,6 +1705,22 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     );
   };
 
+  const addEvent: SdaContextValue['addEvent'] = (input) => {
+    setEvents((prev) => [
+      {
+        ...input,
+        id: `ev-${Date.now()}`,
+        rsvpCount: 0,
+        rsvpedByMe: false,
+      },
+      ...prev,
+    ]);
+  };
+
+  const deleteEvent: SdaContextValue['deleteEvent'] = (eventId) => {
+    setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
+  };
+
   const submitAssignment = (lessonId: string, responseText: string) => {
     setAssignments((prev) => ({
       ...prev,
@@ -1801,6 +1819,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         toggleLikePost,
         addCommentToPost,
         toggleEventRsvp,
+        addEvent,
+        deleteEvent,
         submitAssignment,
         toggleAutomation,
         sendBroadcast,

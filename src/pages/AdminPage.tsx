@@ -1,5 +1,7 @@
 import {
+  BarChart3,
   BookOpen,
+  Calendar,
   CreditCard,
   HardDrive,
   IndianRupee,
@@ -10,6 +12,7 @@ import {
   RotateCcw,
   Send,
   ShoppingBag,
+  Tag,
   Users,
   Webhook,
 } from 'lucide-react';
@@ -19,17 +22,22 @@ import { SdaHeader } from '../components/SdaHeader';
 import { BrandingPanel } from '../components/admin/BrandingPanel';
 import { CourseBuilderPanel } from '../components/admin/CourseBuilderPanel';
 import { OfferBuilderPanel } from '../components/admin/OfferBuilderPanel';
+import { TagMangoStudioPanel } from '../components/admin/TagMangoStudioPanel';
 import { useSda } from '../context/SdaContext';
 
 type AdminTab =
+  | 'analytics'
   | 'sales'
   | 'offers'
+  | 'coupons'
   | 'courses'
+  | 'events'
   | 'crm'
   | 'email'
   | 'whatsapp'
   | 'payments'
   | 'storage'
+  | 'tracking'
   | 'branding';
 
 export function AdminPage() {
@@ -124,9 +132,12 @@ export function AdminPage() {
     {
       heading: 'Products & Revenue',
       items: [
+        { id: 'analytics', label: 'Analytics & Path', icon: BarChart3 },
         { id: 'offers', label: 'Offers & Checkouts', icon: ShoppingBag },
+        { id: 'coupons', label: 'Coupons & Discounts', icon: Tag },
         { id: 'sales', label: 'Sales & Orders', icon: IndianRupee },
         { id: 'courses', label: 'Courses & Content', icon: BookOpen },
+        { id: 'events', label: 'Live Workshops', icon: Calendar },
       ],
     },
     {
@@ -143,6 +154,7 @@ export function AdminPage() {
         { id: 'branding', label: 'Site & Branding', icon: Palette },
         { id: 'payments', label: 'Razorpay', icon: CreditCard },
         { id: 'storage', label: 'AWS S3 Storage', icon: HardDrive },
+        { id: 'tracking', label: 'Pixels & Certificates', icon: Webhook },
       ],
     },
   ];
@@ -197,6 +209,10 @@ export function AdminPage() {
             </div>
           )}
 
+          {tab === 'analytics' && <TagMangoStudioPanel mode="analytics" onNotify={notify} />}
+          {tab === 'coupons' && <TagMangoStudioPanel mode="coupons" onNotify={notify} />}
+          {tab === 'events' && <TagMangoStudioPanel mode="events" onNotify={notify} />}
+          {tab === 'tracking' && <TagMangoStudioPanel mode="tracking" onNotify={notify} />}
           {tab === 'offers' && <OfferBuilderPanel onNotify={notify} />}
           {tab === 'branding' && <BrandingPanel onNotify={notify} />}
 
