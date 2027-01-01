@@ -85,6 +85,7 @@ export function AdminPage() {
   const [waMessage, setWaMessage] = useState('');
 
   const [rzpKeyId, setRzpKeyId] = useState(String(rzpInt?.config?.key_id ?? ''));
+  const [rzpKeySecret, setRzpKeySecret] = useState(String(rzpInt?.config?.key_secret ?? ''));
   const [rzpMode, setRzpMode] = useState<'test' | 'live'>(
     (rzpInt?.config?.mode as 'test' | 'live') ?? 'test'
   );
@@ -625,6 +626,13 @@ export function AdminPage() {
                 onChange={(e) => setRzpKeyId(e.target.value)}
                 className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
               />
+              <input
+                type="password"
+                placeholder="Razorpay Key Secret"
+                value={rzpKeySecret}
+                onChange={(e) => setRzpKeySecret(e.target.value)}
+                className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
+              />
               <select
                 value={rzpMode}
                 onChange={(e) => setRzpMode(e.target.value as 'test' | 'live')}
@@ -643,7 +651,8 @@ export function AdminPage() {
                 type="button"
                 onClick={async () => {
                   await saveIntegration('razorpay', Boolean(rzpKeyId), {
-                    key_id: rzpKeyId,
+                    key_id: rzpKeyId.trim(),
+                    key_secret: rzpKeySecret.trim(),
                     mode: rzpMode,
                   });
                   notify('Razorpay configuration saved.');

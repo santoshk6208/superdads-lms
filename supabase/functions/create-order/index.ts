@@ -1,9 +1,9 @@
 // Supabase Edge Function (Deno) — POST /functions/v1/create-order
 // 1. Upserts Contact (Lead) from Step 1 of Checkout (Name, Email, Phone)
-// 2. Validates Offer, Payment Plan, Coupon expiry/cap, and Server Countdown Timer
-// 3. If Free Offer (amount === 0): creates paid order + grants entitlements immediately
-// 4. If One-Time: calls Razorpay POST /v1/orders (or reuses existing pending order)
-// 5. If EMI/Subscription: calls Razorpay POST /v1/subscriptions using razorpay_plan_id
+// 2. Fires CRM Webhook (lead.captured) if enabled in integration_settings
+// 3. Validates Offer, Payment Plan, and Coupon expiry/cap
+// 4. Creates Razorpay Order/Subscription (using env secrets or integration_settings) or demo mode if keys unset
+// 5. Persists Order snapshot in public.orders
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -23,17 +23,30 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     );
 
-    const { checkoutSlug, offerId, paymentPlanId, couponCode, contact } = await req.json();
+    const { checkoutSlug, offerId, paymentPlanId, couponCode, referredByCode, contact } =
+      await req.json();
+
+    const cleanEmail = String(contact?.email ?? '').toLowerCase().trim();
+    const cleanName = String(contact?.fullName ?? '').trim();
+    const cleanPhone = String(contact?.phone ?? '').trim();
+
+    if (!cleanEmail || !cleanName) {
+      return new Response(JSON.stringify({ error: 'Name and email are required' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     // 1. Upsert Lead into public.contacts
     const { data: contactRow, error: contactErr } = await supabase
       .from('contacts')
       .upsert(
         {
-          full_name: contact.fullName,
-          email: contact.email.toLowerCase().trim(),
-          phone: contact.phone.trim(),
+          full_name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
           source_checkout_slug: checkoutSlug,
+          referred_by_code: referredByCode || null,
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'email' }
@@ -58,13 +71,53 @@ Deno.serve(async (req) => {
       });
     }
 
-    // 3. Server-side Coupon Validation (expiry + usage cap + offer scope)
+    // 3. Fire CRM Webhook for lead.captured (non-blocking)
+    const { data: integrations } = await supabase
+      .from('integration_settings')
+      .select('*')
+      .in('id', ['razorpay', 'crm']);
+
+    const crmInt = integrations?.find((i) => i.id === 'crm');
+    const crmWebhookUrl = String(crmInt?.config?.webhook_url ?? '').trim();
+    if (crmInt?.is_enabled && crmWebhookUrl) {
+      try {
+        const crmRes = await fetch(crmWebhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            event: 'lead.captured',
+            source: 'superdads-lms',
+            checkoutSlug,
+            offerId,
+            contact: { id: contactRow.id, fullName: cleanName, email: cleanEmail, phone: cleanPhone },
+            timestamp: new Date().toISOString(),
+          }),
+        });
+        await supabase.from('communication_logs').insert({
+          channel: 'crm_webhook',
+          recipient: cleanEmail,
+          subject_or_template: 'lead.captured',
+          offer_id: offerId,
+          status: crmRes.ok ? 'sent' : 'failed',
+        });
+      } catch {
+        await supabase.from('communication_logs').insert({
+          channel: 'crm_webhook',
+          recipient: cleanEmail,
+          subject_or_template: 'lead.captured',
+          offer_id: offerId,
+          status: 'failed',
+        });
+      }
+    }
+
+    // 4. Server-side Coupon Validation
     let discountPaise = 0;
     if (couponCode) {
       const { data: coupon } = await supabase
         .from('coupons')
         .select('*')
-        .eq('code', couponCode.toUpperCase().trim())
+        .eq('code', String(couponCode).toUpperCase().trim())
         .eq('is_active', true)
         .maybeSingle();
 
@@ -83,15 +136,19 @@ Deno.serve(async (req) => {
     const finalAmountPaise = Math.max(0, plan.amount_paise - discountPaise);
     const receiptId = `SDA-${Date.now()}`;
 
-    // 4. Create Razorpay Order (if paid)
-    const rzpKey = Deno.env.get('RAZORPAY_KEY_ID')!;
-    const rzpSecret = Deno.env.get('RAZORPAY_KEY_SECRET')!;
-    const authHeader = `Basic ${btoa(`${rzpKey}:${rzpSecret}`)}`;
+    // 5. Create Razorpay Order / Subscription if keys configured
+    const rzpInt = integrations?.find((i) => i.id === 'razorpay');
+    const rzpKey =
+      Deno.env.get('RAZORPAY_KEY_ID') || String(rzpInt?.config?.key_id ?? '').trim();
+    const rzpSecret =
+      Deno.env.get('RAZORPAY_KEY_SECRET') || String(rzpInt?.config?.key_secret ?? '').trim();
 
     let razorpayOrderId: string | null = null;
     let razorpaySubscriptionId: string | null = null;
+    let mode: 'razorpay' | 'demo' = 'demo';
 
-    if (finalAmountPaise > 0) {
+    if (finalAmountPaise > 0 && rzpKey && rzpSecret) {
+      const authHeader = `Basic ${btoa(`${rzpKey}:${rzpSecret}`)}`;
       if (plan.plan_type === 'emi_subscription' && plan.razorpay_plan_id) {
         const subRes = await fetch('https://api.razorpay.com/v1/subscriptions', {
           method: 'POST',
@@ -103,7 +160,11 @@ Deno.serve(async (req) => {
           }),
         });
         const subData = await subRes.json();
+        if (!subRes.ok || !subData?.id) {
+          throw new Error(subData?.error?.description || 'Failed to create Razorpay subscription');
+        }
         razorpaySubscriptionId = subData.id;
+        mode = 'razorpay';
       } else {
         const orderRes = await fetch('https://api.razorpay.com/v1/orders', {
           method: 'POST',
@@ -115,11 +176,15 @@ Deno.serve(async (req) => {
           }),
         });
         const orderData = await orderRes.json();
+        if (!orderRes.ok || !orderData?.id) {
+          throw new Error(orderData?.error?.description || 'Failed to create Razorpay order');
+        }
         razorpayOrderId = orderData.id;
+        mode = 'razorpay';
       }
     }
 
-    // 5. Persist Order Snapshot
+    // 6. Persist Order Snapshot
     const { data: order, error: orderErr } = await supabase
       .from('orders')
       .insert({
@@ -127,11 +192,12 @@ Deno.serve(async (req) => {
         offer_id: offerId,
         payment_plan_id: paymentPlanId,
         coupon_code: couponCode || null,
+        referred_by_code: referredByCode || null,
         base_amount_paise: plan.amount_paise,
         discount_paise: discountPaise,
         final_amount_paise: finalAmountPaise,
         status: finalAmountPaise === 0 ? 'paid' : 'pending',
-        razorpay_order_id: razorpayOrderId,
+        razorpay_order_id: razorpayOrderId ?? `order_demo_${Date.now()}`,
         razorpay_subscription_id: razorpaySubscriptionId,
         receipt_id: receiptId,
       })
@@ -143,10 +209,13 @@ Deno.serve(async (req) => {
     return new Response(
       JSON.stringify({
         orderId: order.id,
-        razorpayOrderId,
-        razorpaySubscriptionId,
+        receiptId,
+        keyId: mode === 'razorpay' ? rzpKey : null,
+        razorpayOrderId: order.razorpay_order_id,
+        razorpaySubscriptionId: order.razorpay_subscription_id,
         amountPaise: finalAmountPaise,
         isFree: finalAmountPaise === 0,
+        mode,
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );

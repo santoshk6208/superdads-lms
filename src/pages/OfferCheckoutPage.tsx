@@ -14,17 +14,41 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { SdaHeader } from '../components/SdaHeader';
 import { useSda } from '../context/SdaContext';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { sdaService } from '../services/sdaService';
 import type { Order } from '../types/sda';
+
+function loadRazorpayScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if ((window as unknown as { Razorpay?: unknown }).Razorpay) {
+      resolve(true);
+      return;
+    }
+    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(true));
+      existing.addEventListener('error', () => resolve(false));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 export function OfferCheckoutPage() {
   const { slug } = useParams<{ slug: string }>();
   const [searchParams] = useSearchParams();
   const {
     user,
+    siteSettings,
     courses,
     memberships,
     offers,
+    coupons,
     timers,
     checkoutPages,
     captureLead,
@@ -50,11 +74,18 @@ export function OfferCheckoutPage() {
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
   const [couponMsg, setCouponMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   // Step 2: Inline Razorpay Modal state
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [razorpayOpen, setRazorpayOpen] = useState(false);
   const [modalNotice, setModalNotice] = useState('');
+  const [liveRzp, setLiveRzp] = useState<{
+    keyId: string;
+    razorpayOrderId?: string;
+    razorpaySubscriptionId?: string;
+    amountPaise: number;
+  } | null>(null);
 
   // Evergreen countdown display (server-enforced at order creation)
   const [secondsLeft, setSecondsLeft] = useState((timer?.evergreenHours ?? 48) * 3600);
@@ -76,6 +107,7 @@ export function OfferCheckoutPage() {
     setActiveOrder(null);
     setRazorpayOpen(false);
     setModalNotice('');
+    setLiveRzp(null);
   }, [page?.id]);
 
   if (!page || !offer) {
@@ -94,8 +126,30 @@ export function OfferCheckoutPage() {
 
   const selectedPlan =
     offer.paymentPlans.find((p) => p.id === selectedPlanId) ?? offer.paymentPlans[0];
+
+  const validateLiveCoupon = (code: string) => {
+    const clean = code.trim().toUpperCase();
+    if (!clean) return { valid: false, discountInr: 0, message: 'Enter a coupon code.' };
+    const found = coupons.find((c) => c.code.toUpperCase() === clean && c.isActive !== false);
+    if (found) {
+      if (found.offerId && found.offerId !== offer.id) {
+        return { valid: false, discountInr: 0, message: 'Coupon is not valid for this offer.' };
+      }
+      const discountInr =
+        found.discountType === 'percent'
+          ? Math.round((selectedPlan.amountInr * found.discountValue) / 100)
+          : Math.min(selectedPlan.amountInr, found.discountValue);
+      return {
+        valid: true,
+        discountInr,
+        message: `Coupon ${clean} applied (-₹${discountInr.toLocaleString('en-IN')}).`,
+      };
+    }
+    return sdaService.validateCoupon(clean, offer.id, selectedPlan.amountInr);
+  };
+
   const couponResult = appliedCoupon
-    ? sdaService.validateCoupon(appliedCoupon, offer.id, selectedPlan.amountInr)
+    ? validateLiveCoupon(appliedCoupon)
     : { valid: false, discountInr: 0, message: '' };
   const finalAmountInr = Math.max(0, selectedPlan.amountInr - couponResult.discountInr);
   const grantedCourseIds = sdaService.resolveOfferCourseIds(offer, memberships);
@@ -111,7 +165,7 @@ export function OfferCheckoutPage() {
   };
 
   const handleApplyCoupon = () => {
-    const res = sdaService.validateCoupon(couponInput, offer.id, selectedPlan.amountInr);
+    const res = validateLiveCoupon(couponInput);
     if (res.valid) {
       setAppliedCoupon(couponInput.trim().toUpperCase());
       setCouponMsg({ ok: true, text: res.message });
@@ -121,39 +175,180 @@ export function OfferCheckoutPage() {
     }
   };
 
-  // Step 1 Submit -> Save Lead immediately -> Move to Step 2 (or instant grant if Free)
-  const handleLeadSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const contact = await captureLead({
-      fullName,
-      email,
-      phone,
-      sourceCheckoutSlug: page.slug,
-      referredByCode: referredByCode || undefined,
-    });
-
-    const order = await createPendingOrder({
-      contactId: contact.id,
-      offerId: offer.id,
-      paymentPlanId: selectedPlan.id,
-      checkoutPageId: page.id,
-      couponCode: appliedCoupon || undefined,
-      referredByCode: referredByCode || undefined,
-    });
-    setActiveOrder(order);
-
-    if (order.finalAmountInr === 0) {
-      const paid = await confirmOrderAndGrantEntitlements(order.id);
-      if (paid) {
-        setActiveOrder(paid);
-        setStep(3);
-      }
+  const openRealRazorpayModal = async (
+    orderObj: Order,
+    rzpInfo: {
+      keyId: string;
+      razorpayOrderId?: string;
+      razorpaySubscriptionId?: string;
+      amountPaise: number;
+    }
+  ) => {
+    const loaded = await loadRazorpayScript();
+    const RazorpayCtor = (window as unknown as { Razorpay?: new (opts: Record<string, unknown>) => { open: () => void } }).Razorpay;
+    if (!loaded || !RazorpayCtor) {
+      setRazorpayOpen(true);
       return;
     }
 
-    setStep(2);
-    setModalNotice('');
-    setRazorpayOpen(true);
+    const options: Record<string, unknown> = {
+      key: rzpInfo.keyId,
+      amount: rzpInfo.amountPaise,
+      currency: 'INR',
+      name: siteSettings.siteName || 'SuperDads Alliance',
+      description: offer.name,
+      prefill: {
+        name: fullName.trim(),
+        email: email.trim(),
+        contact: phone.trim(),
+      },
+      theme: {
+        color: siteSettings.primaryColor || '#2563eb',
+      },
+      modal: {
+        ondismiss: () => {
+          setModalNotice(
+            'Payment modal closed. Your order remains pending—click Open Razorpay Checkout Modal to retry without duplicate charges.'
+          );
+        },
+      },
+      handler: async (response: {
+        razorpay_payment_id: string;
+        razorpay_order_id?: string;
+        razorpay_subscription_id?: string;
+        razorpay_signature: string;
+      }) => {
+        if (isSupabaseConfigured && supabase) {
+          await supabase.functions.invoke('verify-payment', {
+            body: {
+              orderId: orderObj.id,
+              razorpay_order_id: response.razorpay_order_id ?? rzpInfo.razorpayOrderId,
+              razorpay_subscription_id:
+                response.razorpay_subscription_id ?? rzpInfo.razorpaySubscriptionId,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+            },
+          });
+        }
+        const paid = await confirmOrderAndGrantEntitlements(
+          orderObj.id,
+          response.razorpay_payment_id
+        );
+        if (paid) {
+          setActiveOrder(paid);
+          setStep(3);
+        }
+      },
+    };
+
+    if (rzpInfo.razorpaySubscriptionId) {
+      options.subscription_id = rzpInfo.razorpaySubscriptionId;
+    } else if (rzpInfo.razorpayOrderId) {
+      options.order_id = rzpInfo.razorpayOrderId;
+    }
+
+    const rzp = new RazorpayCtor(options);
+    rzp.open();
+  };
+
+  // Step 1 Submit -> Save Lead immediately -> Create Order via Edge Function -> Open Razorpay Modal (or instant grant if Free)
+  const handleLeadSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      const contact = await captureLead({
+        fullName,
+        email,
+        phone,
+        sourceCheckoutSlug: page.slug,
+        referredByCode: referredByCode || undefined,
+      });
+
+      if (isSupabaseConfigured && supabase) {
+        const { data: fnData, error: fnErr } = await supabase.functions.invoke('create-order', {
+          body: {
+            checkoutSlug: page.slug,
+            offerId: offer.id,
+            paymentPlanId: selectedPlan.id,
+            couponCode: appliedCoupon || undefined,
+            referredByCode: referredByCode || undefined,
+            contact: { fullName, email, phone },
+          },
+        });
+
+        if (!fnErr && fnData?.orderId) {
+          const serverOrder: Order = {
+            id: fnData.orderId,
+            contactId: contact.id,
+            userId: user.id,
+            offerId: offer.id,
+            paymentPlanId: selectedPlan.id,
+            checkoutPageId: page.id,
+            couponCode: appliedCoupon || undefined,
+            referredByCode: referredByCode || undefined,
+            baseAmountInr: selectedPlan.amountInr,
+            discountInr: Math.max(0, selectedPlan.amountInr - Math.round((fnData.amountPaise ?? 0) / 100)),
+            finalAmountInr: Math.round((fnData.amountPaise ?? 0) / 100),
+            status: fnData.isFree ? 'paid' : 'pending',
+            razorpayOrderId: fnData.razorpayOrderId ?? undefined,
+            razorpaySubscriptionId: fnData.razorpaySubscriptionId ?? undefined,
+            receiptId: fnData.receiptId ?? `SDA-${Date.now()}`,
+            createdAt: new Date().toISOString(),
+          };
+          setActiveOrder(serverOrder);
+
+          if (fnData.isFree) {
+            const paid = await confirmOrderAndGrantEntitlements(serverOrder.id);
+            setActiveOrder(paid ?? serverOrder);
+            setStep(3);
+            return;
+          }
+
+          setStep(2);
+          setModalNotice('');
+          if (fnData.mode === 'razorpay' && fnData.keyId) {
+            const rzpInfo = {
+              keyId: fnData.keyId,
+              razorpayOrderId: fnData.razorpayOrderId ?? undefined,
+              razorpaySubscriptionId: fnData.razorpaySubscriptionId ?? undefined,
+              amountPaise: fnData.amountPaise,
+            };
+            setLiveRzp(rzpInfo);
+            await openRealRazorpayModal(serverOrder, rzpInfo);
+            return;
+          }
+
+          setRazorpayOpen(true);
+          return;
+        }
+      }
+
+      // Local / fallback path
+      const order = await createPendingOrder({
+        contactId: contact.id,
+        offerId: offer.id,
+        paymentPlanId: selectedPlan.id,
+        checkoutPageId: page.id,
+        couponCode: appliedCoupon || undefined,
+        referredByCode: referredByCode || undefined,
+      });
+      setActiveOrder(order);
+
+      if (order.finalAmountInr === 0) {
+        const paid = await confirmOrderAndGrantEntitlements(order.id);
+        if (paid) {
+          setActiveOrder(paid);
+          setStep(3);
+        }
+        return;
+      }
+
+      setStep(2);
+      setModalNotice('');
+      setRazorpayOpen(true);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleRazorpaySuccess = async () => {
@@ -476,12 +671,15 @@ export function OfferCheckoutPage() {
                   <button
                     type="submit"
                     id="sda-step1-btn"
-                    className="flex w-full items-center justify-center gap-2 rounded-full bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-700"
+                    disabled={submitting}
+                    className="flex w-full items-center justify-center gap-2 rounded-full bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
                   >
                     <span>
-                      {finalAmountInr === 0
-                        ? 'Claim Free Access'
-                        : `Continue to Razorpay — ₹${finalAmountInr.toLocaleString('en-IN')}`}
+                      {submitting
+                        ? 'Preparing Checkout...'
+                        : finalAmountInr === 0
+                          ? 'Claim Free Access'
+                          : `${page.ctaText || 'Continue to Razorpay'} — ₹${finalAmountInr.toLocaleString('en-IN')}`}
                     </span>
                     <ArrowRight className="h-4 w-4" />
                   </button>
@@ -506,7 +704,13 @@ export function OfferCheckoutPage() {
 
                   <button
                     type="button"
-                    onClick={() => setRazorpayOpen(true)}
+                    onClick={() => {
+                      if (liveRzp && activeOrder) {
+                        openRealRazorpayModal(activeOrder, liveRzp);
+                      } else {
+                        setRazorpayOpen(true);
+                      }
+                    }}
                     className="flex w-full items-center justify-center gap-2 rounded-full bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700"
                   >
                     <RefreshCw className="h-4 w-4" />
