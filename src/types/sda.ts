@@ -137,9 +137,23 @@ export interface CheckoutPage {
   subheadline: string;
   bannerUrl: string;
   description: string;
+  highlights?: string[];
+  ctaText?: string;
+  allowCoupons?: boolean;
+  showTimer?: boolean;
+  timerDeadline?: string;
   timerId?: string;
   postPaymentRedirectUrl?: string;
   isPublished: boolean;
+}
+
+export interface SiteSettings {
+  id: string;
+  siteName: string;
+  tagline: string;
+  logoUrl: string;
+  primaryColor: string;
+  navLinks: Array<{ label: string; to: string }>;
 }
 
 export interface Order {

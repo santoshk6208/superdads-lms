@@ -300,14 +300,30 @@ export function OfferCheckoutPage() {
                 </span>
                 <h1 className="mt-3 text-2xl font-semibold text-[#1d1d1f]">{page.headline}</h1>
                 <p className="mt-1.5 text-sm text-[#6e6e73]">{page.subheadline}</p>
-                <p className="mt-3 text-xs leading-relaxed text-[#6e6e73]">{page.description}</p>
+                <p className="mt-3 whitespace-pre-line text-xs leading-relaxed text-[#6e6e73]">
+                  {page.description}
+                </p>
+
+                {page.highlights && page.highlights.length > 0 && (
+                  <div className="mt-5 border-t border-[#f5f5f7] pt-4">
+                    <p className="text-xs font-semibold text-[#1d1d1f]">What&apos;s Included:</p>
+                    <ul className="mt-2 space-y-1.5">
+                      {page.highlights.map((h) => (
+                        <li key={h} className="flex items-center gap-2 text-xs text-[#6e6e73]">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                          <span>{h}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 <div className="mt-5 border-t border-[#f5f5f7] pt-4">
-                  <p className="text-xs font-semibold text-[#1d1d1f]">Included in this Offer:</p>
+                  <p className="text-xs font-semibold text-[#1d1d1f]">Courses Unlocked:</p>
                   <ul className="mt-2 space-y-1.5">
                     {grantedCourses.map((c) => (
                       <li key={c.id} className="flex items-center gap-2 text-xs text-[#6e6e73]">
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-blue-600" />
                         <span>{c.title}</span>
                       </li>
                     ))}

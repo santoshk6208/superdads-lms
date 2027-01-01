@@ -1,11 +1,6 @@
 import {
-  BookOpen,
-  Calendar,
-  Compass,
-  FolderOpen,
   LayoutGrid,
   ShieldCheck,
-  ShoppingBag,
   Trophy,
   Users,
 } from 'lucide-react';
@@ -14,18 +9,20 @@ import { Link, useLocation } from 'react-router-dom';
 import { useSda } from '../context/SdaContext';
 
 export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
-  const { user } = useSda();
+  const { user, siteSettings } = useSda();
   const location = useLocation();
   const [moreOpen, setMoreOpen] = useState(false);
 
-  const navItems = [
-    { label: 'Dashboard', to: '/', icon: Compass },
-    { label: 'Courses', to: '/courses', icon: BookOpen },
-    { label: 'Community', to: '/community', icon: Users },
-    { label: 'Events', to: '/events', icon: Calendar },
-    { label: 'Resources', to: '/resources', icon: FolderOpen },
-    { label: 'Offers', to: '/c/alliance-gold', icon: ShoppingBag },
-  ];
+  const navItems =
+    siteSettings.navLinks.length > 0
+      ? siteSettings.navLinks
+      : [
+          { label: 'Dashboard', to: '/' },
+          { label: 'Courses', to: '/courses' },
+          { label: 'Community', to: '/community' },
+          { label: 'Events', to: '/events' },
+          { label: 'Resources', to: '/resources' },
+        ];
 
   const isActive = (path: string) =>
     path === '/' ? location.pathname === '/' : location.pathname.startsWith(path);
@@ -35,11 +32,22 @@ export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
       <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between px-4 sm:px-6">
         <div className="flex items-center gap-3">
           <Link to="/" className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#1d1d1f] text-xs font-bold text-white">
-              SD
-            </span>
+            {siteSettings.logoUrl ? (
+              <img
+                src={siteSettings.logoUrl}
+                alt={siteSettings.siteName}
+                className="h-8 w-8 rounded-lg object-cover"
+              />
+            ) : (
+              <span
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold text-white"
+                style={{ backgroundColor: siteSettings.primaryColor || '#1d1d1f' }}
+              >
+                {siteSettings.siteName.slice(0, 2).toUpperCase()}
+              </span>
+            )}
             <span className="text-sm font-semibold tracking-tight text-[#1d1d1f]">
-              SuperDads Alliance
+              {siteSettings.siteName}
             </span>
           </Link>
           {sectionLabel && (
@@ -54,9 +62,19 @@ export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
 
         <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
           {navItems.map((item) => {
-            const Icon = item.icon;
             const active = isActive(item.to);
-            return (
+            const isExternal = item.to.startsWith('http');
+            return isExternal ? (
+              <a
+                key={item.label}
+                href={item.to}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[#6e6e73] transition hover:text-[#1d1d1f]"
+              >
+                <span>{item.label}</span>
+              </a>
+            ) : (
               <Link
                 key={item.label}
                 to={item.to}
@@ -66,7 +84,6 @@ export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
                     : 'text-[#6e6e73] hover:text-[#1d1d1f]'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
                 <span>{item.label}</span>
               </Link>
             );

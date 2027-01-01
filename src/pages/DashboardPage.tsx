@@ -1,13 +1,9 @@
 import {
   Clock,
-  Eye,
   Heart,
   Mail,
   MessageCircle,
-  MoreHorizontal,
-  Pin,
   Send,
-  Share2,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
@@ -193,63 +189,7 @@ export function DashboardPage() {
               </form>
             )}
 
-            {/* Pinned Orientation Card (matches TagMango Feed) */}
-            <article className="rounded-2xl border border-[#e5e7eb] bg-white p-6 shadow-2xs">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-[#eff6ff] px-3 py-1 text-[11px] font-semibold text-[#2563eb]">
-                <Pin className="h-3 w-3" />
-                <span>Pinned</span>
-              </div>
-
-              <div className="mt-4 flex items-start justify-between">
-                <div className="flex items-center gap-3">
-                  <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#1d1d1f] text-xs font-bold text-white">
-                    SA
-                  </span>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-[#111827]">Santosh Acharya</span>
-                      <span className="rounded bg-[#2563eb] px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
-                        CREATOR
-                      </span>
-                    </div>
-                    <p className="text-xs text-[#6b7280]">
-                      SuperDads Starter Access <span className="rounded-full bg-[#f1f5f9] px-2 py-0.5 text-[10px] font-semibold">+63</span>
-                    </p>
-                  </div>
-                </div>
-                <MoreHorizontal className="h-4 w-4 text-[#9ca3af]" />
-              </div>
-
-              <span className="mt-3 inline-block rounded-full bg-[#eff2f6] px-3 py-1 text-[11px] font-medium text-[#374151]">
-                Announcement
-              </span>
-
-              <h3 className="mt-3 text-sm font-bold text-[#111827]">📌 READ THIS FIRST</h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-[#1f2937]">
-                This space exists for one reason: To help husbands and fathers build emotional
-                stability and lead their homes with calm presence. Explore your courses under the
-                Courses tab and join live circles under Events.
-              </p>
-
-              <div className="mt-4 flex items-center justify-between border-t border-[#f1f5f9] pt-3 text-xs text-[#6b7280]">
-                <div className="flex items-center gap-5">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Heart className="h-4 w-4" /> 24
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <MessageCircle className="h-4 w-4" /> 6
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <Eye className="h-4 w-4" /> 204
-                  </span>
-                </div>
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Share2 className="h-3.5 w-3.5" /> Share
-                </span>
-              </div>
-            </article>
-
-            {/* Dynamic Community Posts */}
+            {/* Live Community Posts */}
             {filteredPosts.map((post) => (
               <article
                 key={post.id}

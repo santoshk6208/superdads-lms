@@ -25,6 +25,7 @@ import type {
   Offer,
   Order,
   PayoutRequest,
+  SiteSettings,
   UserProfile,
 } from '../types/sda';
 
@@ -49,6 +50,7 @@ interface SdaContextValue {
   authReady: boolean;
   isAuthenticated: boolean;
   user: UserProfile;
+  siteSettings: SiteSettings;
   allProfiles: UserProfile[];
   courses: Course[];
   flipbooks: FlipbookResource[];
@@ -79,6 +81,8 @@ interface SdaContextValue {
   // Auth & Profile
   signOut: () => Promise<void>;
   updateProfile: (fullName: string, phone: string) => Promise<void>;
+  saveSiteSettings: (settings: SiteSettings) => Promise<void>;
+  uploadPublicAsset: (file: File, folder: string) => Promise<string>;
   // LMS & Checkout
   hasCourseAccess: (courseId: string) => boolean;
   getCourseProgress: (courseId: string) => { completed: number; total: number; percent: number };
@@ -103,6 +107,12 @@ interface SdaContextValue {
   syncCourseAccess: () => Promise<{ restoredCount: number }>;
   // Admin Builders & Integrations
   addOffer: (offer: Offer, checkoutSlug?: string, bannerUrl?: string, redirectUrl?: string) => Promise<void>;
+  saveOfferAndCheckout: (input: {
+    existingOfferId?: string;
+    offer: Offer;
+    checkoutPage: Omit<CheckoutPage, 'id' | 'offerId'>;
+  }) => Promise<void>;
+  deleteOffer: (offerId: string) => Promise<void>;
   addCheckoutPage: (page: CheckoutPage) => Promise<void>;
   addCoupon: (coupon: Coupon) => Promise<void>;
   addCourseWithLesson: (input: { title: string; subtitle: string; mediaType?: 'video' | 'audio'; vimeoVideoId: string; s3AudioKey?: string; lessonTitle: string }) => Promise<void>;
@@ -130,6 +140,21 @@ interface SdaContextValue {
 
 const SdaContext = createContext<SdaContextValue | null>(null);
 
+const DEFAULT_SITE_SETTINGS: SiteSettings = {
+  id: 'default',
+  siteName: 'SuperDads Alliance',
+  tagline: 'Family Emotional Leadership & Fatherhood LMS',
+  logoUrl: '',
+  primaryColor: '#2563eb',
+  navLinks: [
+    { label: 'Dashboard', to: '/' },
+    { label: 'Courses', to: '/courses' },
+    { label: 'Community', to: '/community' },
+    { label: 'Events', to: '/events' },
+    { label: 'Resources', to: '/resources' },
+  ],
+};
+
 const DEFAULT_INTEGRATIONS: IntegrationSetting[] = [
   { id: 'razorpay', displayName: 'Razorpay Payment Gateway', isEnabled: false, config: { key_id: '', mode: 'test' } },
   { id: 'resend', displayName: 'Resend Email Service', isEnabled: false, config: { from_email: 'onboarding@superdadsalliance.com', from_name: 'SuperDads Alliance' } },
@@ -142,6 +167,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
   const [isAuthenticated, setIsAuthenticated] = useState(!isSupabaseConfigured);
   const [user, setUser] = useState<UserProfile>(() => sdaService.getUser());
+  const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [allProfiles, setAllProfiles] = useState<UserProfile[]>([]);
   const [courses, setCourses] = useState<Course[]>(() => sdaService.getCourses());
   const [flipbooks] = useState<FlipbookResource[]>(() => sdaService.getFlipbooks());
@@ -195,8 +221,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const loadSupabaseData = useCallback(async (uid: string | null) => {
     if (!supabase) return;
 
-    // 1. Public Catalog: Courses -> Modules -> Lessons, Offers -> Plans -> Items, Checkout Pages, Coupons
-    const [cRes, mRes, lRes, oRes, pRes, oiRes, cpRes, coupRes] = await Promise.all([
+    // 1. Public Catalog: Courses -> Modules -> Lessons, Offers -> Plans -> Items, Checkout Pages, Coupons, Site Settings
+    const [cRes, mRes, lRes, oRes, pRes, oiRes, cpRes, coupRes, ssRes] = await Promise.all([
       supabase.from('courses').select('*').order('created_at'),
       supabase.from('modules').select('*').order('position'),
       supabase.from('lessons').select('*').order('position'),
@@ -205,7 +231,19 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       supabase.from('offer_items').select('*'),
       supabase.from('checkout_pages').select('*').order('created_at', { ascending: false }),
       supabase.from('coupons').select('*'),
+      supabase.from('site_settings').select('*').eq('id', 'default').maybeSingle(),
     ]);
+
+    if (ssRes.data) {
+      setSiteSettings({
+        id: ssRes.data.id,
+        siteName: ssRes.data.site_name,
+        tagline: ssRes.data.tagline,
+        logoUrl: ssRes.data.logo_url ?? '',
+        primaryColor: ssRes.data.primary_color ?? '#2563eb',
+        navLinks: Array.isArray(ssRes.data.nav_links) ? ssRes.data.nav_links : DEFAULT_SITE_SETTINGS.navLinks,
+      });
+    }
 
     if (cRes.data && cRes.data.length > 0) {
       const mappedCourses: Course[] = cRes.data.map((c) => {
@@ -286,6 +324,11 @@ export function SdaProvider({ children }: { children: ReactNode }) {
           subheadline: cp.subheadline ?? '',
           bannerUrl: cp.banner_url ?? '/images/course-arch.jpg',
           description: cp.description ?? '',
+          highlights: Array.isArray(cp.highlights) ? cp.highlights : [],
+          ctaText: cp.cta_text ?? 'Continue to Enrollment',
+          allowCoupons: cp.allow_coupons ?? true,
+          showTimer: cp.show_timer ?? false,
+          timerDeadline: cp.timer_deadline ?? undefined,
           timerId: cp.timer_id ?? undefined,
           postPaymentRedirectUrl: cp.post_payment_redirect_url ?? undefined,
           isPublished: cp.is_published,
@@ -509,6 +552,35 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     } else {
       sdaService.saveUser(updated);
     }
+  };
+
+  const saveSiteSettings = async (settings: SiteSettings) => {
+    setSiteSettings(settings);
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('site_settings').upsert({
+        id: 'default',
+        site_name: settings.siteName,
+        tagline: settings.tagline,
+        logo_url: settings.logoUrl,
+        primary_color: settings.primaryColor,
+        nav_links: settings.navLinks,
+        updated_at: new Date().toISOString(),
+      });
+    }
+  };
+
+  const uploadPublicAsset = async (file: File, folder: string): Promise<string> => {
+    if (isSupabaseConfigured && supabase) {
+      const ext = file.name.split('.').pop() || 'png';
+      const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+      const { error } = await supabase.storage
+        .from('sda-public-assets')
+        .upload(path, file, { upsert: true });
+      if (error) throw error;
+      const { data } = supabase.storage.from('sda-public-assets').getPublicUrl(path);
+      return data.publicUrl;
+    }
+    return URL.createObjectURL(file);
   };
 
   const awardPoints = (delta: number, unlockBadgeId?: string) => {
@@ -795,6 +867,131 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     const nextPages = [autoPage, ...checkoutPages];
     setCheckoutPages(nextPages);
     sdaService.saveCheckoutPages(nextPages);
+  };
+
+  const saveOfferAndCheckout = async (input: {
+    existingOfferId?: string;
+    offer: Offer;
+    checkoutPage: Omit<CheckoutPage, 'id' | 'offerId'>;
+  }) => {
+    const { existingOfferId, offer, checkoutPage } = input;
+    if (isSupabaseConfigured && supabase) {
+      let offerId = existingOfferId;
+      if (existingOfferId) {
+        const { error } = await supabase
+          .from('offers')
+          .update({
+            slug: offer.slug,
+            name: offer.name,
+            description: offer.description,
+            is_free: offer.isFree,
+            is_active: offer.isActive,
+          })
+          .eq('id', existingOfferId);
+        if (error) throw error;
+
+        await supabase.from('offer_payment_plans').delete().eq('offer_id', existingOfferId);
+        await supabase.from('offer_items').delete().eq('offer_id', existingOfferId);
+      } else {
+        const { data: created, error } = await supabase
+          .from('offers')
+          .insert({
+            slug: offer.slug,
+            name: offer.name,
+            description: offer.description,
+            is_free: offer.isFree,
+            is_active: offer.isActive,
+          })
+          .select()
+          .single();
+        if (error || !created) throw error ?? new Error('Failed to create offer');
+        offerId = created.id;
+      }
+
+      for (let i = 0; i < offer.paymentPlans.length; i++) {
+        const p = offer.paymentPlans[i];
+        await supabase.from('offer_payment_plans').insert({
+          offer_id: offerId,
+          label: p.label,
+          plan_type: p.planType,
+          amount_paise: p.amountInr * 100,
+          installment_count: p.installmentCount,
+          razorpay_plan_id: p.razorpayPlanId ?? null,
+          is_default: i === 0 || Boolean(p.isDefault),
+          position: i + 1,
+        });
+      }
+
+      for (const cid of offer.courseIds) {
+        await supabase.from('offer_items').insert({
+          offer_id: offerId,
+          item_type: 'course',
+          course_id: cid,
+        });
+      }
+
+      const { data: existingPage } = await supabase
+        .from('checkout_pages')
+        .select('id')
+        .eq('offer_id', offerId!)
+        .maybeSingle();
+
+      const pagePayload = {
+        slug: checkoutPage.slug,
+        offer_id: offerId!,
+        headline: checkoutPage.headline,
+        subheadline: checkoutPage.subheadline,
+        banner_url: checkoutPage.bannerUrl,
+        description: checkoutPage.description,
+        highlights: checkoutPage.highlights ?? [],
+        cta_text: checkoutPage.ctaText ?? 'Continue to Enrollment',
+        allow_coupons: checkoutPage.allowCoupons ?? true,
+        show_timer: checkoutPage.showTimer ?? false,
+        timer_deadline: checkoutPage.timerDeadline ?? null,
+        post_payment_redirect_url: checkoutPage.postPaymentRedirectUrl || null,
+        is_published: checkoutPage.isPublished,
+      };
+
+      if (existingPage) {
+        await supabase.from('checkout_pages').update(pagePayload).eq('id', existingPage.id);
+      } else {
+        await supabase.from('checkout_pages').insert(pagePayload);
+      }
+
+      await loadSupabaseData(user.id);
+      return;
+    }
+
+    // Local fallback
+    const savedOffer = { ...offer, id: existingOfferId ?? offer.id };
+    const nextOffers = existingOfferId
+      ? offers.map((o) => (o.id === existingOfferId ? savedOffer : o))
+      : [savedOffer, ...offers];
+    setOffers(nextOffers);
+    sdaService.saveOffers(nextOffers);
+
+    const existingPage = checkoutPages.find((cp) => cp.offerId === savedOffer.id);
+    const savedPage: CheckoutPage = {
+      ...checkoutPage,
+      id: existingPage?.id ?? `chk-${Date.now()}`,
+      offerId: savedOffer.id,
+    };
+    const nextPages = existingPage
+      ? checkoutPages.map((cp) => (cp.id === existingPage.id ? savedPage : cp))
+      : [savedPage, ...checkoutPages];
+    setCheckoutPages(nextPages);
+    sdaService.saveCheckoutPages(nextPages);
+  };
+
+  const deleteOffer = async (offerId: string) => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('checkout_pages').delete().eq('offer_id', offerId);
+      await supabase.from('offers').delete().eq('id', offerId);
+      await loadSupabaseData(user.id);
+      return;
+    }
+    setOffers((prev) => prev.filter((o) => o.id !== offerId));
+    setCheckoutPages((prev) => prev.filter((cp) => cp.offerId !== offerId));
   };
 
   const addCheckoutPage = async (page: CheckoutPage) => {
@@ -1158,6 +1355,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         authReady,
         isAuthenticated,
         user,
+        siteSettings,
         allProfiles,
         courses,
         flipbooks,
@@ -1186,6 +1384,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         broadcasts,
         signOut,
         updateProfile,
+        saveSiteSettings,
+        uploadPublicAsset,
         hasCourseAccess,
         getCourseProgress,
         toggleLessonComplete,
@@ -1195,6 +1395,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         refundOrderAndRevoke,
         syncCourseAccess,
         addOffer,
+        saveOfferAndCheckout,
+        deleteOffer,
         addCheckoutPage,
         addCoupon,
         addCourseWithLesson,
