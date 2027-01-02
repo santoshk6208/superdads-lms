@@ -321,6 +321,8 @@ export interface LiveEvent {
   rsvpCount: number;
   attendedCount?: number;
   replayViews?: number;
+  revision?: number;
+  status?: 'scheduled' | 'rescheduled' | 'canceled' | 'completed';
   rsvpedByMe?: boolean;
 }
 

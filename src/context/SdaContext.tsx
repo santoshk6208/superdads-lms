@@ -211,6 +211,7 @@ interface SdaContextValue {
   toggleEventRsvp: (eventId: string) => void;
   addEvent: (input: Omit<LiveEvent, 'id' | 'rsvpCount' | 'rsvpedByMe'>) => void;
   saveEvent: (input: Omit<LiveEvent, 'id' | 'rsvpCount' | 'rsvpedByMe'> & { id?: string }) => Promise<void>;
+  cancelEvent: (eventId: string) => Promise<void>;
   deleteEvent: (eventId: string) => void;
   submitAssignment: (lessonId: string, responseText: string) => void;
   toggleAutomation: (ruleId: string) => void;
@@ -497,6 +498,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
           rsvpCount: ev.rsvp_count ?? 0,
           attendedCount: ev.attended_count ?? 0,
           replayViews: ev.replay_views ?? 0,
+          revision: ev.revision ?? 1,
+          status: (ev.status as LiveEvent['status']) ?? 'scheduled',
         }))
       );
     }
@@ -508,15 +511,23 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    // 2. Authenticated User Profile, Own Entitlements, Own Orders, Own Progress, Own Enrollments & Assignments
-    const [profRes, entRes, ordRes, progRes, enrRes, assignRes] = await Promise.all([
+    // 2. Authenticated User Profile, Own Entitlements, Own Orders, Own Progress, Own Enrollments, Assignments & Event RSVPs
+    const [profRes, entRes, ordRes, progRes, enrRes, assignRes, regRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', uid).maybeSingle(),
       supabase.from('entitlements').select('*').eq('user_id', uid),
       supabase.from('orders').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
       supabase.from('lesson_progress').select('*').eq('user_id', uid),
       supabase.from('enrollments').select('*').eq('user_id', uid),
       supabase.from('assignment_attempts').select('*').eq('user_id', uid),
+      supabase.from('event_registrations').select('event_id, state').eq('user_id', uid),
     ]);
+
+    if (regRes.data) {
+      const regSet = new Set(
+        regRes.data.filter((r) => r.state === 'registered').map((r) => r.event_id)
+      );
+      setEvents((prev) => prev.map((ev) => ({ ...ev, rsvpedByMe: regSet.has(ev.id) })));
+    }
 
     if (enrRes.data) {
       setEnrollments(
@@ -1992,7 +2003,10 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     );
   };
 
-  const toggleEventRsvp = (eventId: string) => {
+  const toggleEventRsvp = async (eventId: string) => {
+    const target = events.find((e) => e.id === eventId);
+    if (target?.status === 'canceled') return;
+
     setEvents((prev) =>
       prev.map((ev) =>
         ev.id !== eventId
@@ -2000,6 +2014,20 @@ export function SdaProvider({ children }: { children: ReactNode }) {
           : { ...ev, rsvpedByMe: !ev.rsvpedByMe, rsvpCount: !ev.rsvpedByMe ? ev.rsvpCount + 1 : Math.max(0, ev.rsvpCount - 1) }
       )
     );
+
+    if (isSupabaseConfigured && supabase && user.id) {
+      const { data } = await supabase.rpc('toggle_event_rsvp', { p_event_id: eventId });
+      const row = Array.isArray(data) ? data[0] : data;
+      if (row) {
+        setEvents((prev) =>
+          prev.map((ev) =>
+            ev.id === eventId
+              ? { ...ev, rsvpedByMe: Boolean(row.rsvped), rsvpCount: row.rsvp_count ?? ev.rsvpCount }
+              : ev
+          )
+        );
+      }
+    }
   };
 
   const addEvent: SdaContextValue['addEvent'] = (input) => {
@@ -2008,6 +2036,8 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         ...input,
         id: `ev-${Date.now()}`,
         rsvpCount: 0,
+        revision: 1,
+        status: 'scheduled',
         rsvpedByMe: false,
       },
       ...prev,
@@ -2015,6 +2045,15 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   };
 
   const saveEvent: SdaContextValue['saveEvent'] = async (input) => {
+    const existing = input.id ? events.find((e) => e.id === input.id) : undefined;
+    const scheduleChanged =
+      existing &&
+      (existing.dateLabel !== input.dateLabel.trim() || existing.timeLabel !== input.timeLabel.trim());
+    const nextRevision = scheduleChanged ? (existing?.revision ?? 1) + 1 : existing?.revision ?? 1;
+    const nextStatus = scheduleChanged
+      ? 'rescheduled'
+      : input.status ?? existing?.status ?? 'scheduled';
+
     if (isSupabaseConfigured && supabase) {
       const payload = {
         title: input.title.trim(),
@@ -2028,10 +2067,18 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         description: input.description.trim(),
         attended_count: input.attendedCount ?? 0,
         replay_views: input.replayViews ?? 0,
+        revision: nextRevision,
+        status: nextStatus,
       };
       if (input.id) {
         const { error } = await supabase.from('live_events').update(payload).eq('id', input.id);
         if (error) throw error;
+        if (scheduleChanged) {
+          await supabase.rpc('cancel_stale_event_reminders', {
+            p_event_id: input.id,
+            p_new_revision: nextRevision,
+          });
+        }
       } else {
         const { error } = await supabase.from('live_events').insert(payload);
         if (error) throw error;
@@ -2042,7 +2089,11 @@ export function SdaProvider({ children }: { children: ReactNode }) {
 
     if (input.id) {
       setEvents((prev) =>
-        prev.map((ev) => (ev.id === input.id ? { ...ev, ...input, id: input.id! } : ev))
+        prev.map((ev) =>
+          ev.id === input.id
+            ? { ...ev, ...input, id: input.id!, revision: nextRevision, status: nextStatus }
+            : ev
+        )
       );
       return;
     }
@@ -2051,10 +2102,34 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         ...input,
         id: `ev-${Date.now()}`,
         rsvpCount: 0,
+        revision: 1,
+        status: 'scheduled',
         rsvpedByMe: false,
       },
       ...prev,
     ]);
+  };
+
+  const cancelEvent: SdaContextValue['cancelEvent'] = async (eventId) => {
+    const existing = events.find((e) => e.id === eventId);
+    const nextRevision = (existing?.revision ?? 1) + 1;
+    if (isSupabaseConfigured && supabase) {
+      await supabase
+        .from('live_events')
+        .update({ status: 'canceled', revision: nextRevision })
+        .eq('id', eventId);
+      await supabase.rpc('cancel_stale_event_reminders', {
+        p_event_id: eventId,
+        p_new_revision: nextRevision,
+      });
+      await loadSupabaseData(user.id);
+      return;
+    }
+    setEvents((prev) =>
+      prev.map((ev) =>
+        ev.id === eventId ? { ...ev, status: 'canceled', revision: nextRevision } : ev
+      )
+    );
   };
 
   const deleteEvent: SdaContextValue['deleteEvent'] = async (eventId) => {
@@ -2218,6 +2293,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         toggleEventRsvp,
         addEvent,
         saveEvent,
+        cancelEvent,
         deleteEvent,
         submitAssignment,
         toggleAutomation,

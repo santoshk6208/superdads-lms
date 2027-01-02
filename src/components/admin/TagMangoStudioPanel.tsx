@@ -18,8 +18,10 @@ import {
   Users,
   Video,
   Webhook,
+  XCircle,
 } from 'lucide-react';
 import { useSda } from '../../context/SdaContext';
+import { resolveProviderReportState } from '../../lib/eventRules';
 import type { Coupon, LiveEvent } from '../../types/sda';
 
 interface TagMangoStudioPanelProps {
@@ -46,6 +48,7 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
     deleteCoupon,
     events,
     saveEvent,
+    cancelEvent,
     deleteEvent,
     certificates,
     integrations,
@@ -815,54 +818,99 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
               Workshops &amp; Attendance Reports ({events.length})
             </h2>
             <div className="mt-4 space-y-3">
-              {events.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e5e5ea] p-4 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Video className="h-3.5 w-3.5 text-blue-600" />
-                      <p className="font-semibold text-[#1d1d1f]">{ev.title}</p>
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
-                        {ev.platform ?? 'manual'}
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
-                        <Clock className="h-2.5 w-2.5" /> {ev.durationMinutes ?? 60} min
-                      </span>
+              {events.map((ev) => {
+                const plat = ev.platform ?? 'manual';
+                const providerConnected =
+                  plat === 'zoom'
+                    ? Boolean(zoomInt?.isEnabled)
+                    : plat === 'demio'
+                      ? Boolean(demioInt?.isEnabled)
+                      : true;
+                const repState = resolveProviderReportState({
+                  platform: plat,
+                  providerConnected,
+                });
+                return (
+                  <div
+                    key={ev.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e5e5ea] p-4 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Video className="h-3.5 w-3.5 text-blue-600" />
+                        <p className="font-semibold text-[#1d1d1f]">{ev.title}</p>
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
+                          {plat}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                          <Clock className="h-2.5 w-2.5" /> {ev.durationMinutes ?? 60} min
+                        </span>
+                        {ev.status === 'canceled' ? (
+                          <span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700">
+                            Canceled · Rev {ev.revision ?? 1}
+                          </span>
+                        ) : ev.status === 'rescheduled' ? (
+                          <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                            Rescheduled · Rev {ev.revision ?? 1}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            Scheduled · Rev {ev.revision ?? 1}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[#6e6e73]">
+                        {ev.dateLabel} · {ev.timeLabel} · Host: {ev.hostName}
+                      </p>
+                      <p className="mt-1 text-[11px] font-medium text-slate-700">
+                        RSVPs: {ev.rsvpCount} ·{' '}
+                        {repState.state === 'unavailable' ? (
+                          <span className="text-amber-700">{repState.message}</span>
+                        ) : (
+                          <>
+                            Attended: {ev.attendedCount ?? 0} · Replays: {ev.replayViews ?? 0}
+                          </>
+                        )}
+                      </p>
                     </div>
-                    <p className="mt-1 text-[#6e6e73]">
-                      {ev.dateLabel} · {ev.timeLabel} · Host: {ev.hostName}
-                    </p>
-                    <p className="mt-1 text-[11px] font-medium text-slate-700">
-                      RSVPs: {ev.rsvpCount} · Attended: {ev.attendedCount ?? 0} · Replays:{' '}
-                      {ev.replayViews ?? 0}
-                    </p>
-                  </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => loadEventForEdit(ev)}
-                      title="Edit workshop"
-                      className="rounded-lg border border-[#e5e5ea] p-1.5 text-slate-600 hover:bg-[#f5f5f7]"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await deleteEvent(ev.id);
-                        onNotify(`Removed "${ev.title}".`);
-                      }}
-                      title="Delete workshop"
-                      className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => loadEventForEdit(ev)}
+                        title="Edit / reschedule workshop"
+                        className="rounded-lg border border-[#e5e5ea] p-1.5 text-slate-600 hover:bg-[#f5f5f7]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      {ev.status !== 'canceled' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await cancelEvent(ev.id);
+                            onNotify(`Canceled "${ev.title}" and canceled queued reminders.`);
+                          }}
+                          title="Cancel workshop & reminders"
+                          className="rounded-lg border border-amber-200 p-1.5 text-amber-700 hover:bg-amber-50"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteEvent(ev.id);
+                          onNotify(`Removed "${ev.title}".`);
+                        }}
+                        title="Delete workshop"
+                        className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         </div>

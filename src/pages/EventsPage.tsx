@@ -70,7 +70,19 @@ export function EventsPage() {
                         <Video className="h-7 w-7" />
                       </div>
                       <div>
-                        <h3 className="text-sm font-bold text-[#111827]">{ev.title}</h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-bold text-[#111827]">{ev.title}</h3>
+                          {ev.status === 'canceled' && (
+                            <span className="rounded-full bg-red-50 px-2.5 py-0.5 text-[10px] font-semibold text-red-700">
+                              Canceled
+                            </span>
+                          )}
+                          {ev.status === 'rescheduled' && (
+                            <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[10px] font-semibold text-amber-700">
+                              Rescheduled
+                            </span>
+                          )}
+                        </div>
                         <p className="mt-1 text-xs font-semibold text-[#1f2937]">
                           {ev.timeLabel} · {ev.durationMinutes ?? 60} mins
                         </p>
@@ -86,28 +98,36 @@ export function EventsPage() {
                     </div>
 
                     <div className="flex items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => toggleEventRsvp(ev.id)}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold transition ${
-                          ev.rsvpedByMe
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-[#2563eb] text-white hover:bg-[#1d4ed8]'
-                        }`}
-                      >
-                        {ev.rsvpedByMe && <CheckCircle2 className="h-3.5 w-3.5" />}
-                        <span>{ev.rsvpedByMe ? 'Going' : 'RSVP'}</span>
-                      </button>
-                      {ev.rsvpedByMe && (
-                        <a
-                          href={ev.meetingUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-full border border-[#e5e7eb] px-4 py-2 text-xs font-semibold text-[#111827] hover:bg-[#f9fafb]"
-                        >
-                          <span>Join</span>
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
+                      {ev.status === 'canceled' ? (
+                        <span className="rounded-full border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700">
+                          Workshop Canceled
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => toggleEventRsvp(ev.id)}
+                            className={`inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold transition ${
+                              ev.rsvpedByMe
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-[#2563eb] text-white hover:bg-[#1d4ed8]'
+                            }`}
+                          >
+                            {ev.rsvpedByMe && <CheckCircle2 className="h-3.5 w-3.5" />}
+                            <span>{ev.rsvpedByMe ? 'Going' : 'RSVP'}</span>
+                          </button>
+                          {ev.rsvpedByMe && (
+                            <a
+                              href={ev.meetingUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-full border border-[#e5e7eb] px-4 py-2 text-xs font-semibold text-[#111827] hover:bg-[#f9fafb]"
+                            >
+                              <span>Join</span>
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
