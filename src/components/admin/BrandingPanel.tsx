@@ -1,15 +1,23 @@
-import { Image as ImageIcon, Plus, Trash2, Upload } from 'lucide-react';
+import { Image as ImageIcon, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useSda } from '../../context/SdaContext';
 
 export function BrandingPanel({ onNotify }: { onNotify: (msg: string) => void }) {
-  const { siteSettings, saveSiteSettings, uploadPublicAsset } = useSda();
+  const {
+    siteSettings,
+    saveSiteSettings,
+    uploadPublicAsset,
+    themeVersions,
+    saveThemeVersion,
+    rollbackThemeVersion,
+  } = useSda();
   const [siteName, setSiteName] = useState(siteSettings.siteName);
   const [tagline, setTagline] = useState(siteSettings.tagline);
   const [logoUrl, setLogoUrl] = useState(siteSettings.logoUrl);
   const [primaryColor, setPrimaryColor] = useState(siteSettings.primaryColor);
   const [navLinks, setNavLinks] = useState(siteSettings.navLinks);
   const [uploading, setUploading] = useState(false);
+  const [versionLabel, setVersionLabel] = useState('');
 
   const handleLogoUpload = async (file?: File) => {
     if (!file) return;
@@ -163,12 +171,89 @@ export function BrandingPanel({ onNotify }: { onNotify: (msg: string) => void })
         </div>
       </div>
 
-      <button
-        type="submit"
-        className="rounded-full bg-[#1d1d1f] px-6 py-2.5 text-xs font-semibold text-white hover:bg-zinc-800"
-      >
-        Save Branding &amp; Navigation
-      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="submit"
+          className="rounded-full bg-[#1d1d1f] px-6 py-2.5 text-xs font-semibold text-white hover:bg-zinc-800"
+        >
+          Save Branding &amp; Navigation
+        </button>
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            placeholder="Snapshot label (optional)"
+            value={versionLabel}
+            onChange={(e) => setVersionLabel(e.target.value)}
+            className="rounded-full border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs"
+          />
+          <button
+            type="button"
+            onClick={async () => {
+              const snap = {
+                id: 'default',
+                siteName: siteName.trim() || 'SuperDads Alliance',
+                tagline: tagline.trim(),
+                logoUrl: logoUrl.trim(),
+                primaryColor,
+                navLinks: navLinks.filter((l) => l.label.trim() && l.to.trim()),
+              };
+              await saveSiteSettings(snap);
+              await saveThemeVersion(versionLabel || `Snapshot ${new Date().toLocaleTimeString()}`, snap);
+              setVersionLabel('');
+              onNotify('Theme version snapshot saved & published.');
+            }}
+            className="rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+          >
+            Save Version Snapshot
+          </button>
+        </div>
+      </div>
+
+      {themeVersions.length > 0 && (
+        <div className="space-y-2 border-t border-[#f5f5f7] pt-5">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6e6e73]">
+            Theme Version History ({themeVersions.length})
+          </h3>
+          {themeVersions.map((tv) => (
+            <div
+              key={tv.id}
+              className="flex items-center justify-between gap-3 rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-xs"
+            >
+              <div>
+                <p className="font-semibold text-[#1d1d1f]">
+                  v{tv.versionNumber} · {tv.label}{' '}
+                  {tv.isPublished && (
+                    <span className="ml-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      Published
+                    </span>
+                  )}
+                </p>
+                <p className="text-[11px] text-[#6e6e73]">
+                  {tv.snapshot.siteName} · {tv.snapshot.primaryColor} ·{' '}
+                  {new Date(tv.createdAt).toLocaleString()}
+                </p>
+              </div>
+              {!tv.isPublished && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await rollbackThemeVersion(tv.id);
+                    setSiteName(tv.snapshot.siteName);
+                    setTagline(tv.snapshot.tagline);
+                    setLogoUrl(tv.snapshot.logoUrl);
+                    setPrimaryColor(tv.snapshot.primaryColor);
+                    setNavLinks(tv.snapshot.navLinks);
+                    onNotify(`Rolled back theme to v${tv.versionNumber} (${tv.label}).`);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#e5e5ea] bg-white px-3 py-1 text-[11px] font-semibold text-[#1d1d1f] hover:bg-zinc-100"
+                >
+                  <RotateCcw className="h-3 w-3" /> Rollback
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </form>
   );
 }

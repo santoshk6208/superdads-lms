@@ -1,5 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import {
+  issueCertificateSnapshot,
+  rollbackThemeSnapshot,
+  type ThemeVersionRecord,
+} from '../lib/analyticsAndCertRules';
+import {
   canMemberPostInGroup,
   claimDueScheduledPosts,
   type ScheduledPostRecord,
@@ -264,6 +269,11 @@ interface SdaContextValue {
     failed: number;
     publishedScheduledPosts: number;
   }>;
+  themeVersions: ThemeVersionRecord[];
+  revokeCertificate: (certificateId: string, reason?: string) => Promise<void>;
+  restoreCertificate: (certificateId: string) => Promise<void>;
+  saveThemeVersion: (label: string, snapshot?: SiteSettings) => Promise<void>;
+  rollbackThemeVersion: (versionId: string) => Promise<void>;
 }
 
 const SdaContext = createContext<SdaContextValue | null>(null);
@@ -338,9 +348,10 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const [assignments, setAssignments] = useState<Record<string, AssignmentSubmission>>(() =>
     sdaService.getAssignments()
   );
-  const [certificates] = useState<Certificate[]>(() =>
+  const [certificates, setCertificates] = useState<Certificate[]>(() =>
     sdaService.getCertificates()
   );
+  const [themeVersions, setThemeVersions] = useState<ThemeVersionRecord[]>([]);
   const [badges, setBadges] = useState<Badge[]>(() => sdaService.getBadges());
   const [leaderboard] = useState<LeaderboardEntry[]>(() =>
     sdaService.getLeaderboard()
@@ -749,9 +760,33 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       setProgress(map);
     }
 
+    if (role !== 'admin') {
+      const { data: userCerts } = await supabase
+        .from('certificates')
+        .select('*')
+        .eq('user_id', uid)
+        .order('issued_at', { ascending: false });
+      if (userCerts) {
+        setCertificates(
+          userCerts.map((c) => ({
+            id: c.id,
+            userId: c.user_id,
+            courseId: c.course_id,
+            courseTitle: c.course_title_snapshot,
+            recipientName: c.recipient_name_snapshot,
+            certificateCode: c.certificate_code,
+            status: c.status,
+            revokedAt: c.revoked_at ?? undefined,
+            revokedReason: c.revoked_reason ?? undefined,
+            issuedAt: c.issued_at,
+          }))
+        );
+      }
+    }
+
     // 3. If Admin: load all contacts, orders, profiles, integrations, and communication logs
     if (role === 'admin') {
-      const [allProf, allCont, allOrd, intRes, logRes, supRes, tplRes, bcRes, outRes] = await Promise.all([
+      const [allProf, allCont, allOrd, intRes, logRes, supRes, tplRes, bcRes, outRes, certRes, tvRes] = await Promise.all([
         supabase.from('profiles').select('*').order('created_at', { ascending: false }),
         supabase.from('contacts').select('*').order('created_at', { ascending: false }),
         supabase.from('orders').select('*').order('created_at', { ascending: false }),
@@ -761,7 +796,39 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         supabase.from('message_templates').select('*').order('created_at', { ascending: false }),
         supabase.from('broadcasts').select('*').order('created_at', { ascending: false }).limit(30),
         supabase.from('outbox_events').select('*').order('created_at', { ascending: false }).limit(50),
+        supabase.from('certificates').select('*').order('issued_at', { ascending: false }),
+        supabase.from('theme_versions').select('*').order('version_number', { ascending: false }),
       ]);
+
+      if (certRes.data) {
+        setCertificates(
+          certRes.data.map((c) => ({
+            id: c.id,
+            userId: c.user_id,
+            courseId: c.course_id,
+            courseTitle: c.course_title_snapshot,
+            recipientName: c.recipient_name_snapshot,
+            certificateCode: c.certificate_code,
+            status: c.status,
+            revokedAt: c.revoked_at ?? undefined,
+            revokedReason: c.revoked_reason ?? undefined,
+            issuedAt: c.issued_at,
+          }))
+        );
+      }
+
+      if (tvRes.data) {
+        setThemeVersions(
+          tvRes.data.map((tv) => ({
+            id: tv.id,
+            versionNumber: Number(tv.version_number),
+            label: tv.label,
+            snapshot: tv.snapshot as SiteSettings,
+            isPublished: Boolean(tv.is_published),
+            createdAt: tv.created_at,
+          }))
+        );
+      }
 
       if (tplRes.data) {
         setMessageTemplates(
@@ -1022,6 +1089,47 @@ export function SdaProvider({ children }: { children: ReactNode }) {
 
     if (nowCompleted) {
       awardPoints(50, 'b-2');
+      const targetCourse = courses.find((c) =>
+        c.modules.some((m) => m.lessons.some((l) => l.id === lessonId))
+      );
+      if (targetCourse) {
+        const allLessons = targetCourse.modules.flatMap((m) => m.lessons);
+        const allDone =
+          allLessons.length > 0 && allLessons.every((l) => next[l.id]?.completed);
+        if (allDone) {
+          const { issued, created } = issueCertificateSnapshot(certificates, {
+            userId: user.id,
+            courseId: targetCourse.id,
+            recipientName: user.fullName || user.email,
+            courseTitle: targetCourse.title,
+          });
+          if (created) {
+            setCertificates((prev) => [issued, ...prev]);
+            if (isSupabaseConfigured && supabase) {
+              const { data: certRow } = await supabase
+                .from('certificates')
+                .upsert(
+                  {
+                    user_id: user.id,
+                    course_id: targetCourse.id,
+                    certificate_code: issued.certificateCode,
+                    recipient_name_snapshot: issued.recipientName,
+                    course_title_snapshot: issued.courseTitle,
+                    status: 'active',
+                  },
+                  { onConflict: 'user_id,course_id' }
+                )
+                .select()
+                .single();
+              if (certRow?.id) {
+                setCertificates((prev) =>
+                  prev.map((c) => (c.id === issued.id ? { ...c, id: certRow.id } : c))
+                );
+              }
+            }
+          }
+        }
+      }
     }
   };
 
@@ -2812,6 +2920,92 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     return { processed: 0, retried: 0, failed: 0, publishedScheduledPosts: 0 };
   };
 
+  const revokeCertificate = async (certificateId: string, reason = 'Revoked by admin') => {
+    const nowIso = new Date().toISOString();
+    setCertificates((prev) =>
+      prev.map((c) =>
+        c.id === certificateId ? { ...c, status: 'revoked', revokedAt: nowIso, revokedReason: reason } : c
+      )
+    );
+    if (isSupabaseConfigured && supabase && !certificateId.startsWith('cert-')) {
+      await supabase
+        .from('certificates')
+        .update({ status: 'revoked', revoked_at: nowIso, revoked_reason: reason })
+        .eq('id', certificateId);
+    }
+  };
+
+  const restoreCertificate = async (certificateId: string) => {
+    setCertificates((prev) =>
+      prev.map((c) =>
+        c.id === certificateId ? { ...c, status: 'active', revokedAt: undefined, revokedReason: undefined } : c
+      )
+    );
+    if (isSupabaseConfigured && supabase && !certificateId.startsWith('cert-')) {
+      await supabase
+        .from('certificates')
+        .update({ status: 'active', revoked_at: null, revoked_reason: null })
+        .eq('id', certificateId);
+    }
+  };
+
+  const saveThemeVersion = async (label: string, snapshot?: SiteSettings) => {
+    const snap = snapshot ?? siteSettings;
+    const nextVersion =
+      themeVersions.length > 0 ? Math.max(...themeVersions.map((v) => v.versionNumber)) + 1 : 1;
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('theme_versions').update({ is_published: false }).neq('version_number', -1);
+      const { data, error } = await supabase
+        .from('theme_versions')
+        .insert({
+          version_number: nextVersion,
+          label: label.trim() || `Version ${nextVersion}`,
+          snapshot: snap,
+          is_published: true,
+          created_by: user.id,
+        })
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      if (data) {
+        setThemeVersions((prev) => [
+          {
+            id: data.id,
+            versionNumber: Number(data.version_number),
+            label: data.label,
+            snapshot: data.snapshot as SiteSettings,
+            isPublished: Boolean(data.is_published),
+            createdAt: data.created_at,
+          },
+          ...prev.map((v) => ({ ...v, isPublished: false })),
+        ]);
+        return;
+      }
+    }
+    setThemeVersions((prev) => [
+      {
+        id: `tv-${Date.now()}`,
+        versionNumber: nextVersion,
+        label: label.trim() || `Version ${nextVersion}`,
+        snapshot: snap,
+        isPublished: true,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev.map((v) => ({ ...v, isPublished: false })),
+    ]);
+  };
+
+  const rollbackThemeVersion = async (versionId: string) => {
+    const res = rollbackThemeSnapshot(themeVersions, versionId);
+    if (!res) return;
+    setThemeVersions(res.nextVersions);
+    await saveSiteSettings(res.targetSnapshot);
+    if (isSupabaseConfigured && supabase && !versionId.startsWith('tv-')) {
+      await supabase.from('theme_versions').update({ is_published: false }).neq('id', versionId);
+      await supabase.from('theme_versions').update({ is_published: true }).eq('id', versionId);
+    }
+  };
+
   return (
     <SdaContext.Provider
       value={{
@@ -2909,6 +3103,11 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         deleteMessageTemplate,
         sendAudienceBroadcast,
         processOutboxNow,
+        themeVersions,
+        revokeCertificate,
+        restoreCertificate,
+        saveThemeVersion,
+        rollbackThemeVersion,
       }}
     >
       {children}

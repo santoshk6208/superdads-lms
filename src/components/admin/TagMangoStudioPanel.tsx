@@ -5,6 +5,7 @@ import {
   Calendar,
   Clock,
   Copy,
+  Download,
   Edit3,
   GitBranch,
   KeyRound,
@@ -21,6 +22,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useSda } from '../../context/SdaContext';
+import {
+  computeCourseCompletionReport,
+  computeReconciledAnalytics,
+  toCsvString,
+} from '../../lib/analyticsAndCertRules';
 import { resolveProviderReportState } from '../../lib/eventRules';
 import type { Coupon, LiveEvent } from '../../types/sda';
 
@@ -42,6 +48,7 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
     orders,
     contacts,
     courses,
+    enrollments,
     coupons,
     saveCoupon,
     toggleCouponActive,
@@ -51,10 +58,15 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
     cancelEvent,
     deleteEvent,
     certificates,
+    revokeCertificate,
+    restoreCertificate,
     integrations,
     saveIntegration,
     user,
   } = useSda();
+
+  const [analyticsStart, setAnalyticsStart] = useState('');
+  const [analyticsEnd, setAnalyticsEnd] = useState('');
 
   // Coupon form state
   const [editingCouponId, setEditingCouponId] = useState<string | null>(null);
@@ -100,11 +112,72 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
   const [pabblyHook, setPabblyHook] = useState(() => localStorage.getItem('sda_pabbly_hook') ?? '');
 
   if (mode === 'analytics') {
+    const reconciled = computeReconciledAnalytics({
+      orders,
+      contacts,
+      startDate: analyticsStart || undefined,
+      endDate: analyticsEnd || undefined,
+    });
     const paidOrders = orders.filter((o) => o.status === 'paid');
-    const revenue = paidOrders.reduce((acc, o) => acc + o.finalAmountInr, 0);
-    const customersCount = contacts.filter((c) => c.status === 'customer').length;
-    const convRate =
-      contacts.length > 0 ? Math.round((customersCount / contacts.length) * 100) : 0;
+    const courseRows = computeCourseCompletionReport({ courses, enrollments, certificates });
+
+    const downloadCsv = (filename: string, csv: string) => {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+
+    const handleExportReconciled = () => {
+      const csv = toCsvString(
+        [
+          'Start Date',
+          'End Date',
+          'Gross Revenue (INR)',
+          'Refunded (INR)',
+          'Net Revenue (INR)',
+          'Paid Orders',
+          'Refunded Orders',
+          'Contacts',
+          'Customers',
+          'Lead->Customer %',
+        ],
+        [
+          [
+            analyticsStart || 'All',
+            analyticsEnd || 'All',
+            reconciled.grossRevenueInr,
+            reconciled.refundedRevenueInr,
+            reconciled.netRevenueInr,
+            reconciled.paidOrderCount,
+            reconciled.refundedOrderCount,
+            reconciled.totalContacts,
+            reconciled.customerCount,
+            reconciled.leadToCustomerPct,
+          ],
+        ]
+      );
+      downloadCsv('sda-reconciled-analytics.csv', csv);
+      onNotify('Exported reconciled analytics CSV.');
+    };
+
+    const handleExportCourses = () => {
+      const csv = toCsvString(
+        ['Course ID', 'Course Title', 'Enrolled Learners', 'Completed (Certified)', 'Completion %'],
+        courseRows.map((r) => [
+          r.courseId,
+          r.courseTitle,
+          r.enrolledLearners,
+          r.completedLearners,
+          r.completionRatePct,
+        ])
+      );
+      downloadCsv('sda-course-completion-report.csv', csv);
+      onNotify('Exported course completion CSV.');
+    };
 
     const level0 = offers.filter((o) => o.isFree);
     const level1 = offers.filter(
@@ -126,14 +199,57 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
 
     return (
       <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#e5e5ea] bg-white p-4">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-[#1d1d1f]">Date Range:</span>
+            <input
+              type="date"
+              value={analyticsStart}
+              onChange={(e) => setAnalyticsStart(e.target.value)}
+              className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-1.5 text-xs"
+            />
+            <span className="text-[#6e6e73]">to</span>
+            <input
+              type="date"
+              value={analyticsEnd}
+              onChange={(e) => setAnalyticsEnd(e.target.value)}
+              className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-1.5 text-xs"
+            />
+            {(analyticsStart || analyticsEnd) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAnalyticsStart('');
+                  setAnalyticsEnd('');
+                }}
+                className="text-[11px] font-semibold text-blue-600 hover:underline"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={handleExportReconciled}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#1d1d1f] px-4 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export Reconciled CSV
+          </button>
+        </div>
+
         <div className="grid gap-4 sm:grid-cols-4">
           <div className="rounded-2xl border border-[#e5e5ea] bg-white p-5">
             <div className="flex items-center justify-between text-xs text-[#6e6e73]">
-              <span>Gross Revenue</span>
+              <span>Net Revenue</span>
               <TrendingUp className="h-4 w-4 text-emerald-600" />
             </div>
             <p className="mt-1.5 text-2xl font-bold text-[#1d1d1f]">
-              ₹{revenue.toLocaleString('en-IN')}
+              ₹{reconciled.netRevenueInr.toLocaleString('en-IN')}
+            </p>
+            <p className="mt-1 text-[11px] text-[#6e6e73]">
+              Gross ₹{reconciled.grossRevenueInr.toLocaleString('en-IN')} · Refunded ₹
+              {reconciled.refundedRevenueInr.toLocaleString('en-IN')}
             </p>
           </div>
           <div className="rounded-2xl border border-[#e5e5ea] bg-white p-5">
@@ -141,11 +257,19 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
               <span>Lead → Customer</span>
               <BarChart3 className="h-4 w-4 text-blue-600" />
             </div>
-            <p className="mt-1.5 text-2xl font-bold text-[#1d1d1f]">{convRate}%</p>
+            <p className="mt-1.5 text-2xl font-bold text-[#1d1d1f]">
+              {reconciled.leadToCustomerPct}%
+            </p>
+            <p className="mt-1 text-[11px] text-[#6e6e73]">
+              {reconciled.customerCount} customers / {reconciled.totalContacts} contacts
+            </p>
           </div>
           <div className="rounded-2xl border border-[#e5e5ea] bg-white p-5">
-            <p className="text-xs text-[#6e6e73]">Total Contacts</p>
-            <p className="mt-1.5 text-2xl font-bold text-[#1d1d1f]">{contacts.length}</p>
+            <p className="text-xs text-[#6e6e73]">Paid Orders</p>
+            <p className="mt-1.5 text-2xl font-bold text-[#1d1d1f]">{reconciled.paidOrderCount}</p>
+            <p className="mt-1 text-[11px] text-[#6e6e73]">
+              {reconciled.refundedOrderCount} refunded
+            </p>
           </div>
           <div className="rounded-2xl border border-[#e5e5ea] bg-white p-5">
             <p className="text-xs text-[#6e6e73]">Published Courses</p>
@@ -205,6 +329,38 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
                     })}
                   </div>
                 )}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="rounded-2xl border border-[#e5e5ea] bg-white p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[#1d1d1f]">Course Completion Report</h2>
+              <p className="text-xs text-[#6e6e73]">
+                Active enrollments vs. active issued certificates per course.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleExportCourses}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-1.5 text-xs font-semibold text-[#1d1d1f] hover:bg-[#e5e5ea]"
+            >
+              <Download className="h-3.5 w-3.5" /> Export Course CSV
+            </button>
+          </div>
+          <div className="space-y-2">
+            {courseRows.map((row) => (
+              <div
+                key={row.courseId}
+                className="flex items-center justify-between rounded-xl border border-[#e5e5ea] bg-[#f5f5f7]/60 px-4 py-2.5 text-xs"
+              >
+                <span className="font-semibold text-[#1d1d1f]">{row.courseTitle}</span>
+                <span className="text-[#6e6e73]">
+                  {row.enrolledLearners} enrolled · {row.completedLearners} certified (
+                  {row.completionRatePct}%)
+                </span>
               </div>
             ))}
           </div>
@@ -1008,13 +1164,43 @@ export function TagMangoStudioPanel({ mode, onNotify }: TagMangoStudioPanelProps
             {certificates.map((cert) => (
               <div
                 key={cert.id}
-                className="rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] p-3.5 text-xs"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] p-3.5 text-xs"
               >
-                <p className="font-semibold text-[#1d1d1f]">{cert.courseTitle}</p>
-                <p className="text-[#6e6e73]">
-                  {cert.recipientName} · Code:{' '}
-                  <span className="font-mono">{cert.certificateCode}</span>
-                </p>
+                <div>
+                  <p className="font-semibold text-[#1d1d1f]">
+                    {cert.courseTitle}{' '}
+                    <span
+                      className={`ml-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                        cert.status === 'revoked'
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-emerald-100 text-emerald-700'
+                      }`}
+                    >
+                      {cert.status ?? 'active'}
+                    </span>
+                  </p>
+                  <p className="text-[#6e6e73]">
+                    {cert.recipientName} · Code:{' '}
+                    <span className="font-mono">{cert.certificateCode}</span>
+                  </p>
+                </div>
+                {cert.status === 'revoked' ? (
+                  <button
+                    type="button"
+                    onClick={() => restoreCertificate(cert.id)}
+                    className="rounded-full border border-emerald-200 bg-white px-3 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50"
+                  >
+                    Restore
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => revokeCertificate(cert.id, 'Revoked by admin')}
+                    className="rounded-full border border-rose-200 bg-white px-3 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
+                  >
+                    Revoke
+                  </button>
+                )}
               </div>
             ))}
           </div>

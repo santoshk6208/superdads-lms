@@ -339,10 +339,14 @@ export interface AssignmentSubmission {
 
 export interface Certificate {
   id: string;
+  userId?: string;
   courseId: string;
   courseTitle: string;
   recipientName: string;
   certificateCode: string;
+  status?: 'active' | 'revoked';
+  revokedAt?: string;
+  revokedReason?: string;
   issuedAt: string;
 }
 

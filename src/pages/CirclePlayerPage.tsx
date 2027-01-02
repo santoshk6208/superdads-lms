@@ -185,13 +185,30 @@ export function CirclePlayerPage() {
         {/* Center: Protected Vimeo Player + Lesson Controls */}
         <section className="space-y-5">
           {courseCert && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950">
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-[22px] border p-4 text-xs ${
+                courseCert.status === 'revoked'
+                  ? 'border-rose-200 bg-rose-50 text-rose-950'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+              }`}
+            >
               <div className="flex items-center gap-2.5">
-                <Award className="h-5 w-5 text-emerald-700" />
+                <Award
+                  className={`h-5 w-5 ${
+                    courseCert.status === 'revoked' ? 'text-rose-600' : 'text-emerald-700'
+                  }`}
+                />
                 <div>
-                  <p className="font-semibold">Certificate Earned: {courseCert.courseTitle}</p>
-                  <p className="font-mono text-[11px] text-emerald-800">
+                  <p className="font-semibold">
+                    {courseCert.status === 'revoked'
+                      ? `Certificate Revoked: ${courseCert.courseTitle}`
+                      : `Certificate Earned: ${courseCert.courseTitle}`}
+                  </p>
+                  <p className="font-mono text-[11px]">
                     ID: {courseCert.certificateCode} · Issued to {courseCert.recipientName}
+                    {courseCert.status === 'revoked' && courseCert.revokedReason
+                      ? ` · Reason: ${courseCert.revokedReason}`
+                      : ''}
                   </p>
                 </div>
               </div>
