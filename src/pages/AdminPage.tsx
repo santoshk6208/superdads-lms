@@ -20,6 +20,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SdaHeader } from '../components/SdaHeader';
 import { BrandingPanel } from '../components/admin/BrandingPanel';
+import { CommsAutomationPanel } from '../components/admin/CommsAutomationPanel';
 import { CourseBuilderPanel } from '../components/admin/CourseBuilderPanel';
 import { CrmOperationsPanel } from '../components/admin/CrmOperationsPanel';
 import { OfferBuilderPanel } from '../components/admin/OfferBuilderPanel';
@@ -413,6 +414,9 @@ export function AdminPage() {
                     ))}
                 </div>
               </section>
+              <div className="lg:col-span-2">
+                <CommsAutomationPanel channel="email_resend" onNotify={notify} />
+              </div>
             </div>
           )}
 
@@ -505,6 +509,9 @@ export function AdminPage() {
                     ))}
                 </div>
               </section>
+              <div className="lg:col-span-2">
+                <CommsAutomationPanel channel="whatsapp_wati" onNotify={notify} />
+              </div>
             </div>
           )}
 

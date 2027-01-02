@@ -4,6 +4,13 @@ import {
   claimDueScheduledPosts,
   type ScheduledPostRecord,
 } from '../lib/communityRules';
+import {
+  renderTemplateSnapshot,
+  resolveBroadcastAudience,
+  type BroadcastRecord,
+  type MessageTemplateRecord,
+  type OutboxEventRecord,
+} from '../lib/commsRules';
 import { type StagedCsvPreview, type SuppressionRecord } from '../lib/crmImportRules';
 import { type SectionDripMode } from '../lib/dripResolver';
 import { resolveCourseAccess } from '../lib/entitlementResolver';
@@ -237,6 +244,26 @@ interface SdaContextValue {
   toggleAutomation: (ruleId: string) => void;
   sendBroadcast: (input: Omit<Broadcast, 'id' | 'sentAt'>) => void;
   toggleMarketingUnsubscribe: () => void;
+  messageTemplates: MessageTemplateRecord[];
+  broadcastRecords: BroadcastRecord[];
+  outboxEvents: OutboxEventRecord[];
+  saveMessageTemplate: (input: Omit<MessageTemplateRecord, 'id'> & { id?: string }) => Promise<void>;
+  deleteMessageTemplate: (id: string) => Promise<void>;
+  sendAudienceBroadcast: (input: {
+    title: string;
+    channel: 'email_resend' | 'whatsapp_wati';
+    templateId?: string;
+    subjectOrTemplate: string;
+    body: string;
+    includeOfferIds: string[];
+    excludeOfferIds: string[];
+  }) => Promise<{ sent: number; suppressed: number; failed: number }>;
+  processOutboxNow: () => Promise<{
+    processed: number;
+    retried: number;
+    failed: number;
+    publishedScheduledPosts: number;
+  }>;
 }
 
 const SdaContext = createContext<SdaContextValue | null>(null);
@@ -322,6 +349,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     sdaService.getAutomations()
   );
   const [broadcasts, setBroadcasts] = useState<Broadcast[]>(() => sdaService.getBroadcasts());
+  const [messageTemplates, setMessageTemplates] = useState<MessageTemplateRecord[]>([]);
+  const [broadcastRecords, setBroadcastRecords] = useState<BroadcastRecord[]>([]);
+  const [outboxEvents, setOutboxEvents] = useState<OutboxEventRecord[]>([]);
 
   const loadSupabaseData = useCallback(async (uid: string | null) => {
     if (!supabase) return;
@@ -721,14 +751,72 @@ export function SdaProvider({ children }: { children: ReactNode }) {
 
     // 3. If Admin: load all contacts, orders, profiles, integrations, and communication logs
     if (role === 'admin') {
-      const [allProf, allCont, allOrd, intRes, logRes, supRes] = await Promise.all([
+      const [allProf, allCont, allOrd, intRes, logRes, supRes, tplRes, bcRes, outRes] = await Promise.all([
         supabase.from('profiles').select('*').order('created_at', { ascending: false }),
         supabase.from('contacts').select('*').order('created_at', { ascending: false }),
         supabase.from('orders').select('*').order('created_at', { ascending: false }),
         supabase.from('integration_settings').select('*'),
         supabase.from('communication_logs').select('*').order('created_at', { ascending: false }).limit(50),
         supabase.from('communication_suppressions').select('*').order('created_at', { ascending: false }),
+        supabase.from('message_templates').select('*').order('created_at', { ascending: false }),
+        supabase.from('broadcasts').select('*').order('created_at', { ascending: false }).limit(30),
+        supabase.from('outbox_events').select('*').order('created_at', { ascending: false }).limit(50),
       ]);
+
+      if (tplRes.data) {
+        setMessageTemplates(
+          tplRes.data.map((t) => ({
+            id: t.id,
+            name: t.name,
+            channel: t.channel as 'email_resend' | 'whatsapp_wati',
+            triggerEvent: t.trigger_event,
+            subjectOrTemplate: t.subject_or_template,
+            body: t.body,
+            isActive: Boolean(t.is_active),
+          }))
+        );
+      }
+
+      if (bcRes.data) {
+        setBroadcastRecords(
+          bcRes.data.map((b) => ({
+            id: b.id,
+            title: b.title,
+            channel: b.channel as 'email_resend' | 'whatsapp_wati',
+            templateId: b.template_id ?? undefined,
+            subjectOrTemplate: b.subject_or_template,
+            body: b.body,
+            includeOfferIds: b.include_offer_ids ?? [],
+            excludeOfferIds: b.exclude_offer_ids ?? [],
+            status: b.status,
+            totalTargeted: Number(b.total_targeted ?? 0),
+            sentCount: Number(b.sent_count ?? 0),
+            suppressedCount: Number(b.suppressed_count ?? 0),
+            failedCount: Number(b.failed_count ?? 0),
+            sentAt: b.sent_at ?? undefined,
+            createdAt: b.created_at,
+          }))
+        );
+      }
+
+      if (outRes.data) {
+        setOutboxEvents(
+          outRes.data.map((o) => ({
+            id: o.id,
+            eventType: o.event_type,
+            aggregateType: o.aggregate_type,
+            aggregateId: o.aggregate_id,
+            payload: (o.payload ?? {}) as Record<string, unknown>,
+            status: o.status,
+            attempts: Number(o.attempts ?? 0),
+            maxAttempts: Number(o.max_attempts ?? 5),
+            lastError: o.last_error ?? undefined,
+            nextRetryAt: o.next_retry_at ?? undefined,
+            createdAt: o.created_at,
+            processedAt: o.processed_at ?? undefined,
+          }))
+        );
+      }
 
       if (supRes.data) {
         setSuppressions(
@@ -2480,6 +2568,250 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const saveMessageTemplate = async (
+    input: Omit<MessageTemplateRecord, 'id'> & { id?: string }
+  ) => {
+    if (isSupabaseConfigured && supabase) {
+      if (input.id && !input.id.startsWith('tpl-')) {
+        const { data, error } = await supabase
+          .from('message_templates')
+          .update({
+            name: input.name.trim(),
+            channel: input.channel,
+            trigger_event: input.triggerEvent,
+            subject_or_template: input.subjectOrTemplate.trim(),
+            body: input.body.trim(),
+            is_active: input.isActive,
+          })
+          .eq('id', input.id)
+          .select()
+          .single();
+        if (error) throw new Error(error.message);
+        if (data) {
+          setMessageTemplates((prev) =>
+            prev.map((t) =>
+              t.id === data.id
+                ? {
+                    id: data.id,
+                    name: data.name,
+                    channel: data.channel,
+                    triggerEvent: data.trigger_event,
+                    subjectOrTemplate: data.subject_or_template,
+                    body: data.body,
+                    isActive: Boolean(data.is_active),
+                  }
+                : t
+            )
+          );
+          return;
+        }
+      } else {
+        const { data, error } = await supabase
+          .from('message_templates')
+          .insert({
+            name: input.name.trim(),
+            channel: input.channel,
+            trigger_event: input.triggerEvent,
+            subject_or_template: input.subjectOrTemplate.trim(),
+            body: input.body.trim(),
+            is_active: input.isActive,
+          })
+          .select()
+          .single();
+        if (error) throw new Error(error.message);
+        if (data) {
+          setMessageTemplates((prev) => [
+            {
+              id: data.id,
+              name: data.name,
+              channel: data.channel,
+              triggerEvent: data.trigger_event,
+              subjectOrTemplate: data.subject_or_template,
+              body: data.body,
+              isActive: Boolean(data.is_active),
+            },
+            ...prev,
+          ]);
+          return;
+        }
+      }
+    }
+    const localId = input.id ?? `tpl-${Date.now()}`;
+    setMessageTemplates((prev) => {
+      const exists = prev.some((t) => t.id === localId);
+      const next: MessageTemplateRecord = { ...input, id: localId };
+      return exists ? prev.map((t) => (t.id === localId ? next : t)) : [next, ...prev];
+    });
+  };
+
+  const deleteMessageTemplate = async (id: string) => {
+    setMessageTemplates((prev) => prev.filter((t) => t.id !== id));
+    if (isSupabaseConfigured && supabase && !id.startsWith('tpl-')) {
+      await supabase.from('message_templates').delete().eq('id', id);
+    }
+  };
+
+  const sendAudienceBroadcast = async (input: {
+    title: string;
+    channel: 'email_resend' | 'whatsapp_wati';
+    templateId?: string;
+    subjectOrTemplate: string;
+    body: string;
+    includeOfferIds: string[];
+    excludeOfferIds: string[];
+  }): Promise<{ sent: number; suppressed: number; failed: number }> => {
+    const activeGrantOfferIdsByContact: Record<string, string[]> = {};
+    for (const c of contacts) {
+      const matchedOrderOffers = orders
+        .filter((o) => o.contactId === c.id && o.status === 'paid')
+        .map((o) => o.offerId);
+      if (matchedOrderOffers.length > 0) {
+        activeGrantOfferIdsByContact[c.id] = matchedOrderOffers;
+      }
+    }
+
+    const { eligible, suppressed } = resolveBroadcastAudience({
+      contacts,
+      channel: input.channel,
+      includeOfferIds: input.includeOfferIds,
+      excludeOfferIds: input.excludeOfferIds,
+      suppressions,
+      activeGrantOfferIdsByContact,
+    });
+
+    let sentCount = 0;
+    let failedCount = 0;
+    const suppressedCount = suppressed.length;
+
+    let broadcastId = `bc-${Date.now()}`;
+    if (isSupabaseConfigured && supabase) {
+      const { data: bcRow } = await supabase
+        .from('broadcasts')
+        .insert({
+          title: input.title.trim(),
+          channel: input.channel,
+          template_id: input.templateId ?? null,
+          subject_or_template: input.subjectOrTemplate.trim(),
+          body: input.body.trim(),
+          include_offer_ids: input.includeOfferIds,
+          exclude_offer_ids: input.excludeOfferIds,
+          status: 'queued',
+          total_targeted: eligible.length + suppressed.length,
+          suppressed_count: suppressedCount,
+          created_by: user.id,
+        })
+        .select('id')
+        .single();
+      if (bcRow?.id) broadcastId = bcRow.id;
+    }
+
+    for (const rec of suppressed) {
+      if (isSupabaseConfigured && supabase && !broadcastId.startsWith('bc-')) {
+        await supabase.from('broadcast_deliveries').upsert(
+          {
+            broadcast_id: broadcastId,
+            contact_id: rec.contactId,
+            recipient: rec.identifier,
+            status: 'suppressed',
+            provider_response: { reason: 'suppressed_on_channel' },
+          },
+          { onConflict: 'broadcast_id,recipient' }
+        );
+      }
+    }
+
+    for (const rec of eligible) {
+      const snap = renderTemplateSnapshot(
+        { subjectOrTemplate: input.subjectOrTemplate, body: input.body },
+        { name: rec.fullName }
+      );
+      try {
+        await dispatchCommunication({
+          channel: input.channel,
+          recipient: rec.identifier,
+          subjectOrTemplate: snap.subjectOrTemplate,
+          body: snap.body,
+          offerId: input.includeOfferIds[0],
+        });
+        sentCount += 1;
+        if (isSupabaseConfigured && supabase && !broadcastId.startsWith('bc-')) {
+          await supabase.from('broadcast_deliveries').upsert(
+            {
+              broadcast_id: broadcastId,
+              contact_id: rec.contactId,
+              recipient: rec.identifier,
+              status: 'sent',
+              provider_response: { ok: true },
+            },
+            { onConflict: 'broadcast_id,recipient' }
+          );
+        }
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    const finalStatus: BroadcastRecord['status'] =
+      failedCount > 0 && sentCount === 0 ? 'failed' : 'sent';
+    const sentAt = new Date().toISOString();
+
+    if (isSupabaseConfigured && supabase && !broadcastId.startsWith('bc-')) {
+      await supabase
+        .from('broadcasts')
+        .update({
+          status: finalStatus,
+          sent_count: sentCount,
+          suppressed_count: suppressedCount,
+          failed_count: failedCount,
+          sent_at: sentAt,
+        })
+        .eq('id', broadcastId);
+    }
+
+    setBroadcastRecords((prev) => [
+      {
+        id: broadcastId,
+        title: input.title.trim(),
+        channel: input.channel,
+        templateId: input.templateId,
+        subjectOrTemplate: input.subjectOrTemplate.trim(),
+        body: input.body.trim(),
+        includeOfferIds: input.includeOfferIds,
+        excludeOfferIds: input.excludeOfferIds,
+        status: finalStatus,
+        totalTargeted: eligible.length + suppressedCount,
+        sentCount,
+        suppressedCount,
+        failedCount,
+        sentAt,
+        createdAt: sentAt,
+      },
+      ...prev,
+    ]);
+
+    return { sent: sentCount, suppressed: suppressedCount, failed: failedCount };
+  };
+
+  const processOutboxNow = async (): Promise<{
+    processed: number;
+    retried: number;
+    failed: number;
+    publishedScheduledPosts: number;
+  }> => {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.functions.invoke('process-outbox', { body: {} });
+      if (error) throw new Error(error.message);
+      await loadSupabaseData(user.id);
+      return {
+        processed: Number(data?.processed ?? 0),
+        retried: Number(data?.retried ?? 0),
+        failed: Number(data?.failed ?? 0),
+        publishedScheduledPosts: Number(data?.publishedScheduledPosts ?? 0),
+      };
+    }
+    return { processed: 0, retried: 0, failed: 0, publishedScheduledPosts: 0 };
+  };
+
   return (
     <SdaContext.Provider
       value={{
@@ -2570,6 +2902,13 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         toggleAutomation,
         sendBroadcast,
         toggleMarketingUnsubscribe,
+        messageTemplates,
+        broadcastRecords,
+        outboxEvents,
+        saveMessageTemplate,
+        deleteMessageTemplate,
+        sendAudienceBroadcast,
+        processOutboxNow,
       }}
     >
       {children}
