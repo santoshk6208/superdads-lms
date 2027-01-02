@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --experimental-strip-types --test src/lib/entitlementResolver.test.ts src/lib/dripResolver.test.ts src/lib/commerceRules.test.ts src/lib/crmImportRules.test.ts src/lib/eventRules.test.ts src/lib/communityRules.test.ts src/lib/commsRules.test.ts src/lib/analyticsAndCertRules.test.ts src/lib/externalAppRules.test.ts src/lib/checkoutAndIdentityRules.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/entitlementResolver.test.ts src/lib/dripResolver.test.ts src/lib/commerceRules.test.ts src/lib/crmImportRules.test.ts src/lib/eventRules.test.ts src/lib/communityRules.test.ts src/lib/commsRules.test.ts src/lib/analyticsAndCertRules.test.ts src/lib/externalAppRules.test.ts src/lib/checkoutAndIdentityRules.test.ts src/lib/referralRules.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

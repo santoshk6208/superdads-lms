@@ -21,6 +21,11 @@ import { type StagedCsvPreview, type SuppressionRecord } from '../lib/crmImportR
 import { type SectionDripMode } from '../lib/dripResolver';
 import { resolveCourseAccess } from '../lib/entitlementResolver';
 import { canLaunchExternalApp, type ExternalAppRecord } from '../lib/externalAppRules';
+import {
+  EMPTY_AFFILIATE,
+  validateAndCreatePayoutRequest,
+  type TraceableCommission,
+} from '../lib/referralRules';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { sdaService } from '../services/sdaService';
 import type {
@@ -31,7 +36,6 @@ import type {
   Broadcast,
   Certificate,
   CheckoutPage,
-  CommissionEntry,
   CommunityGroup,
   CommunityPost,
   CommunityResource,
@@ -96,7 +100,7 @@ interface SdaContextValue {
   commLogs: CommunicationLog[];
   // Phase 2 & 3
   affiliate: AffiliateProfile;
-  commissions: CommissionEntry[];
+  commissions: TraceableCommission[];
   payouts: PayoutRequest[];
   communityGroups: CommunityGroup[];
   posts: CommunityPost[];
@@ -223,7 +227,8 @@ interface SdaContextValue {
     offerId?: string;
   }) => Promise<void>;
   // Phase 2 & 3 actions
-  requestPayout: (amountInr: number) => void;
+  payoutWorkflowEnabled: boolean;
+  requestPayout: (amountInr: number) => Promise<{ ok: boolean; error?: string }>;
   createCommunityGroup: (input: {
     name: string;
     description: string;
@@ -356,12 +361,17 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   const [integrations, setIntegrations] = useState<IntegrationSetting[]>(DEFAULT_INTEGRATIONS);
   const [commLogs, setCommLogs] = useState<CommunicationLog[]>([]);
 
-  // Phase 2 & 3 state
-  const [affiliate] = useState<AffiliateProfile>(() => sdaService.getAffiliate());
-  const [commissions] = useState<CommissionEntry[]>(() =>
-    sdaService.getCommissions()
+  // Phase 2 & 3 state (never leak sample referral earnings when Supabase is configured)
+  const [affiliate, setAffiliate] = useState<AffiliateProfile>(() =>
+    isSupabaseConfigured ? EMPTY_AFFILIATE : sdaService.getAffiliate()
   );
-  const [payouts, setPayouts] = useState<PayoutRequest[]>(() => sdaService.getPayouts());
+  const [commissions, setCommissions] = useState<TraceableCommission[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getCommissions()
+  );
+  const [payouts, setPayouts] = useState<PayoutRequest[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getPayouts()
+  );
+  const payoutWorkflowEnabled = false;
   const [communityGroups, setCommunityGroups] = useState<CommunityGroup[]>([
     { id: 'grp-1', slug: 'general-alliance', name: 'General Alliance', description: 'Main circle for announcements and introductions.', isPrivate: false },
     { id: 'grp-2', slug: 'fatherhood-wins', name: 'Fatherhood Wins', description: 'Celebrate daily breakthroughs with your kids.', isPrivate: false },
@@ -621,8 +631,57 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       setOrders([]);
       setProgress({});
       setCertificates([]);
+      setAffiliate(EMPTY_AFFILIATE);
+      setCommissions([]);
+      setPayouts([]);
       return;
     }
+
+    const [affRes, comRes, payRes] = await Promise.all([
+      supabase.from('affiliate_profiles').select('*').eq('user_id', uid).maybeSingle(),
+      supabase.from('commission_ledger').select('*').eq('affiliate_user_id', uid).order('created_at', { ascending: false }),
+      supabase.from('payout_requests').select('*').eq('affiliate_user_id', uid).order('created_at', { ascending: false }),
+    ]);
+
+    const ownCode = affRes.data?.referral_code ?? '';
+    setAffiliate(
+      affRes.data
+        ? {
+            userId: affRes.data.user_id,
+            referralCode: affRes.data.referral_code,
+            tier1RatePct: Number(affRes.data.tier1_rate_pct ?? 20),
+            tier2RatePct: Number(affRes.data.tier2_rate_pct ?? 5),
+            upiOrBank: affRes.data.upi_or_bank ?? '',
+          }
+        : EMPTY_AFFILIATE
+    );
+    setCommissions(
+      (comRes.data ?? []).map((c) => ({
+        id: c.id,
+        affiliateUserId: c.affiliate_user_id,
+        affiliateCode: ownCode,
+        orderId: c.order_id,
+        receiptId: c.receipt_id_snapshot ?? String(c.order_id).slice(0, 8),
+        buyerName: c.buyer_name_snapshot ?? 'Verified Member',
+        tier: (c.tier as 1 | 2) ?? 1,
+        amountInr: Math.round(Number(c.amount_paise ?? 0) / 100),
+        status: c.status,
+        sourcePaymentId: c.source_payment_id ?? undefined,
+        commissionRatePct: c.commission_rate_pct ? Number(c.commission_rate_pct) : undefined,
+        reversedAt: c.reversed_at ?? undefined,
+        createdAt: c.created_at,
+      }))
+    );
+    setPayouts(
+      (payRes.data ?? []).map((p) => ({
+        id: p.id,
+        affiliateCode: ownCode,
+        amountInr: Math.round(Number(p.amount_paise ?? 0) / 100),
+        upiOrBank: affRes.data?.upi_or_bank ?? '',
+        status: p.status,
+        createdAt: p.created_at,
+      }))
+    );
 
     // 2. Authenticated User Profile, Own Entitlements, Own Orders, Own Progress, Own Enrollments, Assignments, Event RSVPs & Community
     const [
@@ -1055,6 +1114,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     setOrders([]);
     setProgress({});
     setCertificates([]);
+    setAffiliate(EMPTY_AFFILIATE);
+    setCommissions([]);
+    setPayouts([]);
   };
 
   const updateProfile = async (fullName: string, phone: string) => {
@@ -2240,17 +2302,41 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     ]);
   };
 
-  const requestPayout = (amountInr: number) => {
-    if (amountInr <= 0) return;
-    const req: PayoutRequest = {
-      id: `payreq-${Date.now()}`,
-      affiliateCode: affiliate.referralCode,
-      amountInr,
-      upiOrBank: affiliate.upiOrBank,
-      status: 'requested',
-      createdAt: new Date().toISOString(),
-    };
-    setPayouts((prev) => [req, ...prev]);
+  const requestPayout = async (
+    amountInr: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const check = validateAndCreatePayoutRequest({
+      affiliate,
+      requestedAmountInr: amountInr,
+      commissions,
+      payouts,
+      payoutWorkflowEnabled,
+    });
+    if (!check.ok || !check.request) {
+      return { ok: false, error: check.error };
+    }
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('request_affiliate_payout', {
+        p_amount_paise: Math.round(amountInr * 100),
+      });
+      if (error) return { ok: false, error: error.message };
+      if (data) {
+        setPayouts((prev) => [
+          {
+            id: data.id,
+            affiliateCode: affiliate.referralCode,
+            amountInr: Math.round(Number(data.amount_paise ?? 0) / 100),
+            upiOrBank: affiliate.upiOrBank,
+            status: data.status,
+            createdAt: data.created_at,
+          },
+          ...prev,
+        ]);
+      }
+      return { ok: true };
+    }
+    setPayouts((prev) => [check.request!, ...prev]);
+    return { ok: true };
   };
 
   const createCommunityGroup = async (input: {
@@ -3255,6 +3341,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         grantOrRevokeOfferAccess,
         saveIntegration,
         dispatchCommunication,
+        payoutWorkflowEnabled,
         requestPayout,
         createCommunityGroup,
         addCommunityPost,
