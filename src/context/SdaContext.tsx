@@ -19,6 +19,7 @@ import {
 import { type StagedCsvPreview, type SuppressionRecord } from '../lib/crmImportRules';
 import { type SectionDripMode } from '../lib/dripResolver';
 import { resolveCourseAccess } from '../lib/entitlementResolver';
+import { canLaunchExternalApp, type ExternalAppRecord } from '../lib/externalAppRules';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { sdaService } from '../services/sdaService';
 import type {
@@ -274,6 +275,10 @@ interface SdaContextValue {
   restoreCertificate: (certificateId: string) => Promise<void>;
   saveThemeVersion: (label: string, snapshot?: SiteSettings) => Promise<void>;
   rollbackThemeVersion: (versionId: string) => Promise<void>;
+  externalApps: ExternalAppRecord[];
+  saveExternalApp: (input: Omit<ExternalAppRecord, 'id'> & { id?: string }) => Promise<void>;
+  deleteExternalApp: (id: string) => Promise<void>;
+  launchExternalApp: (slug: string) => Promise<string>;
 }
 
 const SdaContext = createContext<SdaContextValue | null>(null);
@@ -352,6 +357,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     sdaService.getCertificates()
   );
   const [themeVersions, setThemeVersions] = useState<ThemeVersionRecord[]>([]);
+  const [externalApps, setExternalApps] = useState<ExternalAppRecord[]>([]);
   const [badges, setBadges] = useState<Badge[]>(() => sdaService.getBadges());
   const [leaderboard] = useState<LeaderboardEntry[]>(() =>
     sdaService.getLeaderboard()
@@ -382,6 +388,22 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       supabase.from('community_resources').select('*').order('position'),
       supabase.from('live_events').select('*').order('created_at', { ascending: false }),
     ]);
+
+    const extRes = await supabase.from('external_apps').select('*').order('created_at');
+    if (extRes.data) {
+      setExternalApps(
+        extRes.data.map((a) => ({
+          id: a.id,
+          slug: a.slug,
+          name: a.name,
+          category: a.category,
+          launchUrl: a.launch_url,
+          ssoMode: a.sso_mode,
+          requiredOfferIds: a.required_offer_ids ?? [],
+          isActive: Boolean(a.is_active),
+        }))
+      );
+    }
 
     if (ssRes.data) {
       setSiteSettings({
@@ -3006,6 +3028,123 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const saveExternalApp = async (
+    input: Omit<ExternalAppRecord, 'id'> & { id?: string }
+  ) => {
+    const cleanSlug = input.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+    if (isSupabaseConfigured && supabase) {
+      if (input.id && !input.id.startsWith('app-')) {
+        const { data, error } = await supabase
+          .from('external_apps')
+          .update({
+            slug: cleanSlug,
+            name: input.name.trim(),
+            category: input.category,
+            launch_url: input.launchUrl.trim(),
+            sso_mode: input.ssoMode,
+            required_offer_ids: input.requiredOfferIds,
+            is_active: input.isActive,
+          })
+          .eq('id', input.id)
+          .select()
+          .single();
+        if (error) throw new Error(error.message);
+        if (data) {
+          setExternalApps((prev) =>
+            prev.map((a) =>
+              a.id === data.id
+                ? {
+                    id: data.id,
+                    slug: data.slug,
+                    name: data.name,
+                    category: data.category,
+                    launchUrl: data.launch_url,
+                    ssoMode: data.sso_mode,
+                    requiredOfferIds: data.required_offer_ids ?? [],
+                    isActive: Boolean(data.is_active),
+                  }
+                : a
+            )
+          );
+          return;
+        }
+      } else {
+        const { data, error } = await supabase
+          .from('external_apps')
+          .insert({
+            slug: cleanSlug,
+            name: input.name.trim(),
+            category: input.category,
+            launch_url: input.launchUrl.trim(),
+            sso_mode: input.ssoMode,
+            required_offer_ids: input.requiredOfferIds,
+            is_active: input.isActive,
+          })
+          .select()
+          .single();
+        if (error) throw new Error(error.message);
+        if (data) {
+          setExternalApps((prev) => [
+            ...prev,
+            {
+              id: data.id,
+              slug: data.slug,
+              name: data.name,
+              category: data.category,
+              launchUrl: data.launch_url,
+              ssoMode: data.sso_mode,
+              requiredOfferIds: data.required_offer_ids ?? [],
+              isActive: Boolean(data.is_active),
+            },
+          ]);
+          return;
+        }
+      }
+    }
+    const localId = input.id ?? `app-${Date.now()}`;
+    setExternalApps((prev) => {
+      const next: ExternalAppRecord = { ...input, id: localId, slug: cleanSlug };
+      return prev.some((a) => a.id === localId)
+        ? prev.map((a) => (a.id === localId ? next : a))
+        : [...prev, next];
+    });
+  };
+
+  const deleteExternalApp = async (id: string) => {
+    setExternalApps((prev) => prev.filter((a) => a.id !== id));
+    if (isSupabaseConfigured && supabase && !id.startsWith('app-')) {
+      await supabase.from('external_apps').delete().eq('id', id);
+    }
+  };
+
+  const launchExternalApp = async (slug: string): Promise<string> => {
+    const app = externalApps.find((a) => a.slug === slug);
+    if (!app) throw new Error('External app not found.');
+    const userOfferIds = entitlements
+      .filter((e) => e.userId === user.id && e.status === 'active' && e.offerId)
+      .map((e) => e.offerId as string);
+
+    const gate = canLaunchExternalApp({ userRole: user.role, userOfferIds, app });
+    if (!gate.allowed) {
+      throw new Error(gate.reason || 'Access denied.');
+    }
+
+    if (app.ssoMode === 'signed_handoff' && isSupabaseConfigured && supabase) {
+      const token = crypto.randomUUID();
+      const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
+      await supabase.from('sso_exchanges').insert({
+        token,
+        user_id: user.id,
+        app_slug: app.slug,
+        expires_at: expiresAt,
+      });
+      const sep = app.launchUrl.includes('?') ? '&' : '?';
+      return `${app.launchUrl}${sep}sda_handoff=${encodeURIComponent(token)}`;
+    }
+
+    return app.launchUrl;
+  };
+
   return (
     <SdaContext.Provider
       value={{
@@ -3108,6 +3247,10 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         restoreCertificate,
         saveThemeVersion,
         rollbackThemeVersion,
+        externalApps,
+        saveExternalApp,
+        deleteExternalApp,
+        launchExternalApp,
       }}
     >
       {children}

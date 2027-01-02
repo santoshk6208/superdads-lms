@@ -3,6 +3,7 @@ import {
   BookOpen,
   Calendar,
   CreditCard,
+  Globe,
   HardDrive,
   IndianRupee,
   Lock,
@@ -23,6 +24,7 @@ import { BrandingPanel } from '../components/admin/BrandingPanel';
 import { CommsAutomationPanel } from '../components/admin/CommsAutomationPanel';
 import { CourseBuilderPanel } from '../components/admin/CourseBuilderPanel';
 import { CrmOperationsPanel } from '../components/admin/CrmOperationsPanel';
+import { ExternalAppsPanel } from '../components/admin/ExternalAppsPanel';
 import { OfferBuilderPanel } from '../components/admin/OfferBuilderPanel';
 import { TagMangoStudioPanel } from '../components/admin/TagMangoStudioPanel';
 import { useSda } from '../context/SdaContext';
@@ -40,7 +42,8 @@ type AdminTab =
   | 'payments'
   | 'storage'
   | 'tracking'
-  | 'branding';
+  | 'branding'
+  | 'external_apps';
 
 export function AdminPage() {
   const {
@@ -149,6 +152,7 @@ export function AdminPage() {
       heading: 'Settings & Infra',
       items: [
         { id: 'branding', label: 'Site & Branding', icon: Palette },
+        { id: 'external_apps', label: 'Ecosystem Apps', icon: Globe },
         { id: 'payments', label: 'Razorpay', icon: CreditCard },
         { id: 'storage', label: 'AWS S3 Storage', icon: HardDrive },
         { id: 'tracking', label: 'Pixels & Certificates', icon: Webhook },
@@ -212,6 +216,7 @@ export function AdminPage() {
           {tab === 'tracking' && <TagMangoStudioPanel mode="tracking" onNotify={notify} />}
           {tab === 'offers' && <OfferBuilderPanel onNotify={notify} />}
           {tab === 'branding' && <BrandingPanel onNotify={notify} />}
+          {tab === 'external_apps' && <ExternalAppsPanel onNotify={notify} />}
 
           {tab === 'sales' && (
             <div className="space-y-6">
