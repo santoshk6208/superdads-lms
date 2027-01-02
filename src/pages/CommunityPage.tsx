@@ -1,9 +1,11 @@
 import {
   Calendar,
   CheckCircle2,
+  Clock,
   ExternalLink,
   Heart,
   Lock,
+  Megaphone,
   MessageSquare,
   Plus,
   Send,
@@ -12,17 +14,23 @@ import {
 import { useState, type FormEvent } from 'react';
 import { SdaHeader } from '../components/SdaHeader';
 import { useSda } from '../context/SdaContext';
+import { canAccessCommunityGroup, canMemberPostInGroup } from '../lib/communityRules';
 
 export function CommunityPage() {
   const {
     user,
+    entitlements,
     communityGroups,
     posts,
     events,
+    scheduledPosts,
     createCommunityGroup,
     addCommunityPost,
     toggleLikePost,
     addCommentToPost,
+    scheduleCommunityPost,
+    publishDueScheduledPosts,
+    cancelScheduledPost,
     toggleEventRsvp,
   } = useSda();
 
@@ -31,15 +39,46 @@ export function CommunityPage() {
   const [groupName, setGroupName] = useState('');
   const [groupDesc, setGroupDesc] = useState('');
   const [groupPrivate, setGroupPrivate] = useState(false);
+  const [groupAnnouncementOnly, setGroupAnnouncementOnly] = useState(false);
 
   const [newTitle, setNewTitle] = useState('');
   const [newBody, setNewBody] = useState('');
+  const [postError, setPostError] = useState('');
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
 
-  const activeGroup = communityGroups.find((g) => g.slug === activeGroupSlug);
+  // Admin Post Scheduler state
+  const [showScheduler, setShowScheduler] = useState(false);
+  const [schedTitle, setSchedTitle] = useState('');
+  const [schedBody, setSchedBody] = useState('');
+  const [schedFor, setSchedFor] = useState('');
+  const [schedStatusMsg, setSchedStatusMsg] = useState('');
+
+  const userOfferIds = entitlements
+    .filter((e) => e.userId === user.id && e.status === 'active' && e.offerId)
+    .map((e) => e.offerId as string);
+
+  const visibleGroups = communityGroups.filter((group) =>
+    canAccessCommunityGroup({
+      userRole: user.role,
+      userOfferIds,
+      group,
+    })
+  );
+  const visibleGroupSlugs = new Set(visibleGroups.map((g) => g.slug));
+  const visibleGroupIds = new Set(visibleGroups.map((g) => g.id));
+
+  const activeGroup = visibleGroups.find((g) => g.slug === activeGroupSlug);
+  const postGate = canMemberPostInGroup(user.role, activeGroup);
+
   const filteredPosts =
     activeGroupSlug === 'all'
-      ? posts
+      ? posts.filter(
+          (p) =>
+            visibleGroupSlugs.has(p.spaceSlug) ||
+            (p.groupId ? visibleGroupIds.has(p.groupId) : false) ||
+            p.spaceSlug === 'general' ||
+            p.spaceSlug === 'wins'
+        )
       : posts.filter(
           (p) =>
             p.spaceSlug === activeGroupSlug ||
@@ -55,24 +94,59 @@ export function CommunityPage() {
       name: groupName,
       description: groupDesc,
       isPrivate: groupPrivate,
+      isAnnouncementOnly: groupAnnouncementOnly,
     });
     setGroupName('');
     setGroupDesc('');
     setGroupPrivate(false);
+    setGroupAnnouncementOnly(false);
     setShowNewGroup(false);
   };
 
   const handleCreatePost = async (e: FormEvent) => {
     e.preventDefault();
+    setPostError('');
     if (!newTitle.trim() || !newBody.trim()) return;
-    await addCommunityPost({
+    if (!postGate.allowed) {
+      setPostError(postGate.reason ?? 'Only admins can publish posts in this room.');
+      return;
+    }
+    try {
+      await addCommunityPost({
+        spaceSlug: activeGroupSlug === 'all' ? 'general-alliance' : activeGroupSlug,
+        groupId: activeGroup?.id,
+        title: newTitle,
+        body: newBody,
+      });
+      setNewTitle('');
+      setNewBody('');
+    } catch (err) {
+      setPostError(err instanceof Error ? err.message : 'Could not publish post.');
+    }
+  };
+
+  const handleSchedulePost = async (e: FormEvent) => {
+    e.preventDefault();
+    setSchedStatusMsg('');
+    if (!schedTitle.trim() || !schedBody.trim() || !schedFor) return;
+    await scheduleCommunityPost({
       spaceSlug: activeGroupSlug === 'all' ? 'general-alliance' : activeGroupSlug,
       groupId: activeGroup?.id,
-      title: newTitle,
-      body: newBody,
+      title: schedTitle,
+      body: schedBody,
+      scheduledFor: schedFor,
     });
-    setNewTitle('');
-    setNewBody('');
+    setSchedTitle('');
+    setSchedBody('');
+    setSchedFor('');
+    setSchedStatusMsg('Post scheduled.');
+  };
+
+  const handlePublishDue = async () => {
+    const count = await publishDueScheduledPosts();
+    setSchedStatusMsg(
+      count > 0 ? `Published ${count} due post${count > 1 ? 's' : ''}.` : 'No scheduled posts are due yet.'
+    );
   };
 
   return (
@@ -122,6 +196,14 @@ export function CommunityPage() {
                 />
                 Private / Offer-Gated
               </label>
+              <label className="flex items-center gap-1.5 text-[11px] text-[#1d1d1f]">
+                <input
+                  type="checkbox"
+                  checked={groupAnnouncementOnly}
+                  onChange={(e) => setGroupAnnouncementOnly(e.target.checked)}
+                />
+                Announcement-Only (Admins post only)
+              </label>
               <button
                 type="submit"
                 className="w-full rounded-full bg-[#2563eb] py-1.5 text-xs font-semibold text-white"
@@ -143,7 +225,7 @@ export function CommunityPage() {
             >
               <span># All Groups</span>
             </button>
-            {communityGroups.map((grp) => (
+            {visibleGroups.map((grp) => (
               <button
                 key={grp.id}
                 type="button"
@@ -155,7 +237,14 @@ export function CommunityPage() {
                 }`}
               >
                 <span className="truncate"># {grp.name}</span>
-                {grp.isPrivate && <Lock className="h-3 w-3 shrink-0 text-zinc-400" />}
+                <span className="flex items-center gap-1">
+                  {grp.isAnnouncementOnly && (
+                    <span title="Announcement-only">
+                      <Megaphone className="h-3 w-3 shrink-0 text-amber-500" />
+                    </span>
+                  )}
+                  {grp.isPrivate && <Lock className="h-3 w-3 shrink-0 text-zinc-400" />}
+                </span>
               </button>
             ))}
           </nav>
@@ -163,48 +252,156 @@ export function CommunityPage() {
 
         {/* Center: Live Group Discussion Feed */}
         <section className="space-y-5">
-          <div className="rounded-[24px] border border-[#e5e5ea] bg-white p-5">
-            <h1 className="text-xl font-semibold text-[#1d1d1f]">
-              {activeGroup ? `# ${activeGroup.name}` : 'All Alliance Groups'}
-            </h1>
-            <p className="mt-1 text-xs text-[#6e6e73]">
-              {activeGroup
-                ? activeGroup.description
-                : 'Live discussions across all SuperDads Alliance groups (+25 pts per post).'}
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-3 rounded-[24px] border border-[#e5e5ea] bg-white p-5">
+            <div>
+              <h1 className="text-xl font-semibold text-[#1d1d1f]">
+                {activeGroup ? `# ${activeGroup.name}` : 'All Alliance Groups'}
+              </h1>
+              <p className="mt-1 text-xs text-[#6e6e73]">
+                {activeGroup
+                  ? activeGroup.description
+                  : 'Live discussions across all SuperDads Alliance groups (+25 pts per post).'}
+              </p>
+            </div>
+            {user.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => setShowScheduler((s) => !s)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-1.5 text-xs font-semibold text-[#1d1d1f] hover:bg-[#e5e5ea]"
+              >
+                <Clock className="h-3.5 w-3.5 text-blue-600" />
+                <span>Post Scheduler ({scheduledPosts.filter((s) => s.status === 'scheduled').length})</span>
+              </button>
+            )}
           </div>
 
-          <form
-            onSubmit={handleCreatePost}
-            className="space-y-3 rounded-[24px] border border-[#e5e5ea] bg-white p-5"
-          >
-            <input
-              type="text"
-              required
-              placeholder={`Post to ${activeGroup ? activeGroup.name : 'General Alliance'}...`}
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs outline-none focus:border-blue-600"
-            />
-            <textarea
-              required
-              rows={2}
-              placeholder="Share a win, question, or reflection..."
-              value={newBody}
-              onChange={(e) => setNewBody(e.target.value)}
-              className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs outline-none focus:border-blue-600"
-            />
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                id="community-post-btn"
-                className="inline-flex items-center gap-1.5 rounded-full bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>Post (+25 pts)</span>
-              </button>
+          {user.role === 'admin' && showScheduler && (
+            <div className="space-y-4 rounded-[24px] border border-[#e5e5ea] bg-white p-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#1d1d1f]">TagMango-Style Post Scheduler</h2>
+                  <p className="text-[11px] text-[#6e6e73]">
+                    Schedule posts for future delivery into {activeGroup ? `#${activeGroup.name}` : '#general-alliance'}.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handlePublishDue}
+                  className="rounded-full bg-[#1d1d1f] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800"
+                >
+                  Publish Due Posts Now
+                </button>
+              </div>
+
+              <form onSubmit={handleSchedulePost} className="space-y-2.5 rounded-2xl bg-[#f5f5f7] p-3.5">
+                <input
+                  type="text"
+                  required
+                  placeholder="Scheduled post title..."
+                  value={schedTitle}
+                  onChange={(e) => setSchedTitle(e.target.value)}
+                  className="w-full rounded-xl border border-[#e5e5ea] bg-white px-3 py-1.5 text-xs outline-none"
+                />
+                <textarea
+                  required
+                  rows={2}
+                  placeholder="Scheduled message body..."
+                  value={schedBody}
+                  onChange={(e) => setSchedBody(e.target.value)}
+                  className="w-full rounded-xl border border-[#e5e5ea] bg-white px-3 py-1.5 text-xs outline-none"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <input
+                    type="datetime-local"
+                    required
+                    value={schedFor}
+                    onChange={(e) => setSchedFor(e.target.value)}
+                    className="rounded-xl border border-[#e5e5ea] bg-white px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-full bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    Schedule Post
+                  </button>
+                </div>
+                {schedStatusMsg && (
+                  <p className="text-[11px] font-medium text-emerald-700">{schedStatusMsg}</p>
+                )}
+              </form>
+
+              {scheduledPosts.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6e6e73]">
+                    Scheduled Queue
+                  </p>
+                  {scheduledPosts.map((sp) => (
+                    <div
+                      key={sp.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[#e5e5ea] px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-[#1d1d1f]">{sp.title}</p>
+                        <p className="text-[11px] text-[#6e6e73]">
+                          #{sp.spaceSlug} · {new Date(sp.scheduledFor).toLocaleString()} ·{' '}
+                          <span className="font-semibold uppercase">{sp.status}</span>
+                        </p>
+                      </div>
+                      {sp.status === 'scheduled' && (
+                        <button
+                          type="button"
+                          onClick={() => cancelScheduledPost(sp.id)}
+                          className="shrink-0 rounded-full border border-rose-200 px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          </form>
+          )}
+
+          {!postGate.allowed ? (
+            <div className="flex items-center gap-2.5 rounded-[24px] border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+              <Megaphone className="h-4 w-4 shrink-0 text-amber-600" />
+              <span>{postGate.reason}</span>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleCreatePost}
+              className="space-y-3 rounded-[24px] border border-[#e5e5ea] bg-white p-5"
+            >
+              <input
+                type="text"
+                required
+                placeholder={`Post to ${activeGroup ? activeGroup.name : 'General Alliance'}...`}
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs outline-none focus:border-blue-600"
+              />
+              <textarea
+                required
+                rows={2}
+                placeholder="Share a win, question, or reflection..."
+                value={newBody}
+                onChange={(e) => setNewBody(e.target.value)}
+                className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs outline-none focus:border-blue-600"
+              />
+              {postError && <p className="text-xs font-medium text-rose-600">{postError}</p>}
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  id="community-post-btn"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Post (+25 pts)</span>
+                </button>
+              </div>
+            </form>
+          )}
 
           <div className="space-y-4">
             {filteredPosts.map((post) => (

@@ -1,4 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import {
+  canMemberPostInGroup,
+  claimDueScheduledPosts,
+  type ScheduledPostRecord,
+} from '../lib/communityRules';
 import { type StagedCsvPreview, type SuppressionRecord } from '../lib/crmImportRules';
 import { type SectionDripMode } from '../lib/dripResolver';
 import { resolveCourseAccess } from '../lib/entitlementResolver';
@@ -204,10 +209,25 @@ interface SdaContextValue {
   }) => Promise<void>;
   // Phase 2 & 3 actions
   requestPayout: (amountInr: number) => void;
-  createCommunityGroup: (input: { name: string; description: string; isPrivate: boolean }) => Promise<void>;
+  createCommunityGroup: (input: {
+    name: string;
+    description: string;
+    isPrivate: boolean;
+    isAnnouncementOnly?: boolean;
+  }) => Promise<void>;
   addCommunityPost: (input: { spaceSlug: string; groupId?: string; title: string; body: string }) => Promise<void>;
   toggleLikePost: (postId: string) => void;
   addCommentToPost: (postId: string, body: string) => void;
+  scheduledPosts: ScheduledPostRecord[];
+  scheduleCommunityPost: (input: {
+    spaceSlug: string;
+    groupId?: string;
+    title: string;
+    body: string;
+    scheduledFor: string;
+  }) => Promise<void>;
+  publishDueScheduledPosts: () => Promise<number>;
+  cancelScheduledPost: (id: string) => Promise<void>;
   toggleEventRsvp: (eventId: string) => void;
   addEvent: (input: Omit<LiveEvent, 'id' | 'rsvpCount' | 'rsvpedByMe'>) => void;
   saveEvent: (input: Omit<LiveEvent, 'id' | 'rsvpCount' | 'rsvpedByMe'> & { id?: string }) => Promise<void>;
@@ -286,6 +306,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     { id: 'grp-4', slug: 'gold-inner-circle', name: 'Gold Inner Circle', description: 'Private mastermind for Gold Tier members.', isPrivate: true },
   ]);
   const [posts, setPosts] = useState<CommunityPost[]>(() => sdaService.getPosts());
+  const [scheduledPosts, setScheduledPosts] = useState<ScheduledPostRecord[]>([]);
   const [events, setEvents] = useState<LiveEvent[]>(() => sdaService.getEvents());
   const [assignments, setAssignments] = useState<Record<string, AssignmentSubmission>>(() =>
     sdaService.getAssignments()
@@ -511,8 +532,21 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    // 2. Authenticated User Profile, Own Entitlements, Own Orders, Own Progress, Own Enrollments, Assignments & Event RSVPs
-    const [profRes, entRes, ordRes, progRes, enrRes, assignRes, regRes] = await Promise.all([
+    // 2. Authenticated User Profile, Own Entitlements, Own Orders, Own Progress, Own Enrollments, Assignments, Event RSVPs & Community
+    const [
+      profRes,
+      entRes,
+      ordRes,
+      progRes,
+      enrRes,
+      assignRes,
+      regRes,
+      grpRes,
+      postRes,
+      cmtRes,
+      likeRes,
+      schedRes,
+    ] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', uid).maybeSingle(),
       supabase.from('entitlements').select('*').eq('user_id', uid),
       supabase.from('orders').select('*').eq('user_id', uid).order('created_at', { ascending: false }),
@@ -520,7 +554,72 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       supabase.from('enrollments').select('*').eq('user_id', uid),
       supabase.from('assignment_attempts').select('*').eq('user_id', uid),
       supabase.from('event_registrations').select('event_id, state').eq('user_id', uid),
+      supabase.from('community_groups').select('*').order('created_at'),
+      supabase.from('community_posts').select('*').order('created_at', { ascending: false }),
+      supabase.from('community_comments').select('*').order('created_at'),
+      supabase.from('community_post_likes').select('*'),
+      supabase.from('scheduled_posts').select('*').order('scheduled_for'),
     ]);
+
+    if (grpRes.data && grpRes.data.length > 0) {
+      setCommunityGroups(
+        grpRes.data.map((g) => ({
+          id: g.id,
+          slug: g.slug,
+          name: g.name,
+          description: g.description ?? '',
+          isPrivate: Boolean(g.is_private),
+          isAnnouncementOnly: Boolean(g.is_announcement_only),
+          allowedOfferIds: Array.isArray(g.allowed_offer_ids) ? g.allowed_offer_ids : [],
+          excludedOfferIds: Array.isArray(g.excluded_offer_ids) ? g.excluded_offer_ids : [],
+        }))
+      );
+    }
+
+    if (postRes.data && postRes.data.length > 0) {
+      const allCmts = cmtRes.data ?? [];
+      const allLikes = likeRes.data ?? [];
+      setPosts(
+        postRes.data.map((p) => {
+          const pLikes = allLikes.filter((l) => l.post_id === p.id);
+          return {
+            id: p.id,
+            groupId: p.group_id ?? undefined,
+            spaceSlug: p.space_slug,
+            authorName: p.author_name,
+            authorInitials: p.author_initials,
+            title: p.title,
+            body: p.body,
+            likes: pLikes.length || (p.likes_count ?? 0),
+            likedByMe: pLikes.some((l) => l.user_id === uid),
+            comments: allCmts
+              .filter((c) => c.post_id === p.id)
+              .map((c) => ({
+                id: c.id,
+                authorName: c.author_name,
+                body: c.body,
+                createdAt: c.created_at,
+              })),
+            createdAt: p.created_at,
+          };
+        })
+      );
+    }
+
+    if (schedRes.data) {
+      setScheduledPosts(
+        schedRes.data.map((s) => ({
+          id: s.id,
+          spaceSlug: s.space_slug,
+          groupId: s.group_id ?? undefined,
+          title: s.title,
+          body: s.body,
+          scheduledFor: s.scheduled_for,
+          status: s.status,
+          publishedPostId: s.published_post_id ?? undefined,
+        }))
+      );
+    }
 
     if (regRes.data) {
       const regSet = new Set(
@@ -1903,8 +2002,10 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     name: string;
     description: string;
     isPrivate: boolean;
+    isAnnouncementOnly?: boolean;
   }) => {
     const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const isAnnouncementOnly = Boolean(input.isAnnouncementOnly);
     if (isSupabaseConfigured && supabase) {
       const { data } = await supabase
         .from('community_groups')
@@ -1913,6 +2014,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
           name: input.name.trim(),
           description: input.description.trim(),
           is_private: input.isPrivate,
+          is_announcement_only: isAnnouncementOnly,
         })
         .select()
         .single();
@@ -1925,6 +2027,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
             name: data.name,
             description: data.description ?? '',
             isPrivate: data.is_private,
+            isAnnouncementOnly: Boolean(data.is_announcement_only),
+            allowedOfferIds: data.allowed_offer_ids ?? [],
+            excludedOfferIds: data.excluded_offer_ids ?? [],
           },
         ]);
         return;
@@ -1938,6 +2043,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         name: input.name.trim(),
         description: input.description.trim(),
         isPrivate: input.isPrivate,
+        isAnnouncementOnly,
       },
     ]);
   };
@@ -1948,6 +2054,14 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     title: string;
     body: string;
   }) => {
+    const targetGroup = communityGroups.find(
+      (g) => (input.groupId && g.id === input.groupId) || g.slug === input.spaceSlug
+    );
+    const gate = canMemberPostInGroup(user.role, targetGroup);
+    if (!gate.allowed) {
+      throw new Error(gate.reason || 'Only admins can post in this space.');
+    }
+
     const created: CommunityPost = {
       id: `post-${Date.now()}`,
       groupId: input.groupId,
@@ -1956,38 +2070,67 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       authorInitials: user.fullName.slice(0, 2).toUpperCase(),
       title: input.title.trim(),
       body: input.body.trim(),
-      likes: 1,
-      likedByMe: true,
+      likes: 0,
+      likedByMe: false,
       comments: [],
       createdAt: new Date().toISOString(),
     };
     setPosts((prev) => [created, ...prev]);
     awardPoints(25, 'b-3');
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('community_posts').insert({
-        author_id: user.id,
-        space_slug: input.spaceSlug,
-        group_id: input.groupId ?? null,
-        author_name: user.fullName,
-        author_initials: user.fullName.slice(0, 2).toUpperCase(),
-        title: created.title,
-        body: created.body,
-      });
+      const { data } = await supabase
+        .from('community_posts')
+        .insert({
+          author_id: user.id,
+          space_slug: input.spaceSlug,
+          group_id: input.groupId ?? null,
+          author_name: user.fullName,
+          author_initials: user.fullName.slice(0, 2).toUpperCase(),
+          title: created.title,
+          body: created.body,
+        })
+        .select('id, created_at')
+        .single();
+      if (data?.id) {
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === created.id ? { ...p, id: data.id, createdAt: data.created_at ?? p.createdAt } : p
+          )
+        );
+      }
     }
   };
 
   const toggleLikePost = (postId: string) => {
+    const target = posts.find((p) => p.id === postId);
+    const nextLiked = !target?.likedByMe;
     setPosts((prev) =>
       prev.map((p) =>
         p.id !== postId
           ? p
-          : { ...p, likedByMe: !p.likedByMe, likes: !p.likedByMe ? p.likes + 1 : Math.max(0, p.likes - 1) }
+          : { ...p, likedByMe: nextLiked, likes: nextLiked ? p.likes + 1 : Math.max(0, p.likes - 1) }
       )
     );
+    if (isSupabaseConfigured && supabase && !postId.startsWith('post-')) {
+      if (nextLiked) {
+        void supabase.from('community_post_likes').upsert(
+          { post_id: postId, user_id: user.id },
+          { onConflict: 'post_id,user_id' }
+        );
+      } else {
+        void supabase
+          .from('community_post_likes')
+          .delete()
+          .eq('post_id', postId)
+          .eq('user_id', user.id);
+      }
+    }
   };
 
   const addCommentToPost = (postId: string, body: string) => {
-    if (!body.trim()) return;
+    const trimmed = body.trim();
+    if (!trimmed) return;
+    const tempId = `cmt-${Date.now()}`;
     setPosts((prev) =>
       prev.map((p) =>
         p.id !== postId
@@ -1996,11 +2139,135 @@ export function SdaProvider({ children }: { children: ReactNode }) {
               ...p,
               comments: [
                 ...p.comments,
-                { id: `cmt-${Date.now()}`, authorName: user.fullName, body: body.trim(), createdAt: new Date().toISOString() },
+                { id: tempId, authorName: user.fullName, body: trimmed, createdAt: new Date().toISOString() },
               ],
             }
       )
     );
+    if (isSupabaseConfigured && supabase && !postId.startsWith('post-')) {
+      void supabase
+        .from('community_comments')
+        .insert({
+          post_id: postId,
+          author_id: user.id,
+          author_name: user.fullName,
+          body: trimmed,
+        })
+        .select('id, created_at')
+        .single()
+        .then(({ data }) => {
+          if (data?.id) {
+            setPosts((prev) =>
+              prev.map((p) =>
+                p.id !== postId
+                  ? p
+                  : {
+                      ...p,
+                      comments: p.comments.map((c) =>
+                        c.id === tempId ? { ...c, id: data.id, createdAt: data.created_at ?? c.createdAt } : c
+                      ),
+                    }
+              )
+            );
+          }
+        });
+    }
+  };
+
+  const scheduleCommunityPost = async (input: {
+    spaceSlug: string;
+    groupId?: string;
+    title: string;
+    body: string;
+    scheduledFor: string;
+  }) => {
+    const localRecord: ScheduledPostRecord = {
+      id: `sched-${Date.now()}`,
+      spaceSlug: input.spaceSlug,
+      groupId: input.groupId,
+      title: input.title.trim(),
+      body: input.body.trim(),
+      scheduledFor: new Date(input.scheduledFor).toISOString(),
+      status: 'scheduled',
+    };
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase
+        .from('scheduled_posts')
+        .insert({
+          author_id: user.id,
+          space_slug: localRecord.spaceSlug,
+          group_id: localRecord.groupId ?? null,
+          author_name: user.fullName,
+          author_initials: user.fullName.slice(0, 2).toUpperCase(),
+          title: localRecord.title,
+          body: localRecord.body,
+          scheduled_for: localRecord.scheduledFor,
+          status: 'scheduled',
+        })
+        .select()
+        .single();
+      if (error) throw new Error(error.message);
+      if (data) {
+        setScheduledPosts((prev) => [
+          {
+            id: data.id,
+            spaceSlug: data.space_slug,
+            groupId: data.group_id ?? undefined,
+            title: data.title,
+            body: data.body,
+            scheduledFor: data.scheduled_for,
+            status: data.status,
+            publishedPostId: data.published_post_id ?? undefined,
+          },
+          ...prev,
+        ]);
+        return;
+      }
+    }
+    setScheduledPosts((prev) => [localRecord, ...prev]);
+  };
+
+  const publishDueScheduledPosts = async (): Promise<number> => {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('publish_due_scheduled_posts');
+      if (error) throw new Error(error.message);
+      await loadSupabaseData(user.id);
+      return Number(data ?? 0);
+    }
+    const { toPublish, nextPosts } = claimDueScheduledPosts(scheduledPosts);
+    if (toPublish.length > 0) {
+      setScheduledPosts(nextPosts);
+      setPosts((prev) => [
+        ...toPublish.map((sp) => ({
+          id: `pub-${sp.id}`,
+          groupId: sp.groupId,
+          spaceSlug: sp.spaceSlug,
+          authorName: user.fullName,
+          authorInitials: user.fullName.slice(0, 2).toUpperCase(),
+          title: sp.title,
+          body: sp.body,
+          likes: 0,
+          likedByMe: false,
+          comments: [],
+          createdAt: new Date().toISOString(),
+        })),
+        ...prev,
+      ]);
+    }
+    return toPublish.length;
+  };
+
+  const cancelScheduledPost = async (id: string) => {
+    setScheduledPosts((prev) =>
+      prev.map((sp) => (sp.id === id && sp.status === 'scheduled' ? { ...sp, status: 'canceled' } : sp))
+    );
+    if (isSupabaseConfigured && supabase && !id.startsWith('sched-')) {
+      await supabase
+        .from('scheduled_posts')
+        .update({ status: 'canceled' })
+        .eq('id', id)
+        .eq('status', 'scheduled');
+    }
   };
 
   const toggleEventRsvp = async (eventId: string) => {
@@ -2290,6 +2557,10 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         addCommunityPost,
         toggleLikePost,
         addCommentToPost,
+        scheduledPosts,
+        scheduleCommunityPost,
+        publishDueScheduledPosts,
+        cancelScheduledPost,
         toggleEventRsvp,
         addEvent,
         saveEvent,

@@ -291,6 +291,9 @@ export interface CommunityGroup {
   name: string;
   description: string;
   isPrivate: boolean;
+  isAnnouncementOnly?: boolean;
+  allowedOfferIds?: string[];
+  excludedOfferIds?: string[];
 }
 
 export interface CommunityPost {

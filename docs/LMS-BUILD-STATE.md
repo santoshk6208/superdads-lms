@@ -1,7 +1,7 @@
 # SuperDads Alliance LMS — Build State & Session Handoff
 
 **Updated:** 2027-01-02  
-**Current Phase:** Phases 0–5 deployed live. Ready for Phase 6 (Community Comments/Moderation, Announcement Rooms & Post Scheduler).
+**Current Phase:** Phases 0–6 deployed live. Ready for Phase 7 (Broadcasts, WhatsApp/Resend Templates & Outbox Automation Worker).
 
 ---
 
@@ -12,16 +12,16 @@
 - **Phase 3 (Live):** `011_sda_phase3_transactional_commerce.sql`, `verify-payment`, `razorpay-webhook`, `commerceRules.ts` (3/3 tests).
 - **Phase 4 (Live):** `012_sda_phase4_crm_suppression_imports.sql`, `send-communication` suppression check, `crmImportRules.ts` (2/2 tests), `CrmOperationsPanel.tsx`.
 - **Phase 5 (Live):** `013_sda_phase5_events_attendance.sql` (`event_registrations`, `attendance_intervals`, `event_reminders`, `toggle_event_rsvp`, `cancel_stale_event_reminders`), `eventRules.ts` (3/3 tests covering `CE-06`..`CE-09`), `EventsPage` + `TagMangoStudioPanel` reschedule/cancel & provider status.
+- **Phase 6 (Live):** `014_sda_phase6_community_scheduler.sql` (`community_comments`, `community_post_likes`, announcement-only RLS, offering-scoped group access, `scheduled_posts`, `publish_due_scheduled_posts`), `communityRules.ts` (3/3 tests covering `CE-10`..`CE-12`), `SdaContext` + `CommunityPage` Post Scheduler UI.
 
 ---
 
 ## 2. Verification Results (2027-01-02)
-- `npm test`: **16/16 passed** (`entitlementResolver` 5 + `dripResolver` 3 + `commerceRules` 3 + `crmImportRules` 2 + `eventRules` 3).
+- `npm test`: **19/19 passed** (`entitlementResolver` 5 + `dripResolver` 3 + `commerceRules` 3 + `crmImportRules` 2 + `eventRules` 3 + `communityRules` 3).
 - `npm run lint`: **0 errors**, 6 pre-existing warnings.
 - `npm run build`: **Exited 0**.
 
 ---
 
-## 3. Exact Next Steps (Phase 6)
-1. Persist community comments & likes to Supabase (`community_comments`, `community_post_likes`), add offering-scoped group access & announcement-only room enforcement (`CE-11`, `CE-12`).
-2. Add `public.scheduled_posts` and idempotent Post Scheduler UI in Admin Studio / Community (`CE-10`).
+## 3. Exact Next Steps (Phase 7)
+1. Build Broadcasts, WhatsApp/Resend template management, and `outbox_events` automated dispatch/retry worker (`CE-01`..`CE-05`).
