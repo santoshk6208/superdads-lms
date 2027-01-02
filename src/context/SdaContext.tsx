@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { ANON_USER } from '../lib/checkoutAndIdentityRules';
 import {
   issueCertificateSnapshot,
   rollbackThemeSnapshot,
@@ -73,6 +74,7 @@ export interface CommunicationLog {
 
 interface SdaContextValue {
   authReady: boolean;
+  catalogReady: boolean;
   isAuthenticated: boolean;
   user: UserProfile;
   siteSettings: SiteSettings;
@@ -308,29 +310,48 @@ const DEFAULT_INTEGRATIONS: IntegrationSetting[] = [
 
 export function SdaProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
+  const [catalogReady, setCatalogReady] = useState(!isSupabaseConfigured);
   const [isAuthenticated, setIsAuthenticated] = useState(!isSupabaseConfigured);
-  const [user, setUser] = useState<UserProfile>(() => sdaService.getUser());
+  const [user, setUser] = useState<UserProfile>(() =>
+    isSupabaseConfigured ? ANON_USER : sdaService.getUser()
+  );
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [allProfiles, setAllProfiles] = useState<UserProfile[]>([]);
-  const [courses, setCourses] = useState<Course[]>(() => sdaService.getCourses());
-  const [flipbooks, setFlipbooks] = useState<FlipbookResource[]>(() => sdaService.getFlipbooks());
-  const [communityResources, setCommunityResources] = useState<CommunityResource[]>([]);
-  const [memberships] = useState<Membership[]>(() => sdaService.getMemberships());
-  const [offers, setOffers] = useState<Offer[]>(() => sdaService.getOffers());
-  const [coupons, setCoupons] = useState<Coupon[]>(() => sdaService.getCoupons());
-  const [timers] = useState<CountdownTimer[]>(() => sdaService.getTimers());
-  const [checkoutPages, setCheckoutPages] = useState<CheckoutPage[]>(() =>
-    sdaService.getCheckoutPages()
+  const [courses, setCourses] = useState<Course[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getCourses()
   );
-  const [contacts, setContacts] = useState<Contact[]>(() => sdaService.getContacts());
+  const [flipbooks, setFlipbooks] = useState<FlipbookResource[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getFlipbooks()
+  );
+  const [communityResources, setCommunityResources] = useState<CommunityResource[]>([]);
+  const [memberships] = useState<Membership[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getMemberships()
+  );
+  const [offers, setOffers] = useState<Offer[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getOffers()
+  );
+  const [coupons, setCoupons] = useState<Coupon[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getCoupons()
+  );
+  const [timers] = useState<CountdownTimer[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getTimers()
+  );
+  const [checkoutPages, setCheckoutPages] = useState<CheckoutPage[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getCheckoutPages()
+  );
+  const [contacts, setContacts] = useState<Contact[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getContacts()
+  );
   const [suppressions, setSuppressions] = useState<SuppressionRecord[]>([]);
-  const [orders, setOrders] = useState<Order[]>(() => sdaService.getOrders());
+  const [orders, setOrders] = useState<Order[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getOrders()
+  );
   const [entitlements, setEntitlements] = useState<Entitlement[]>(() =>
-    sdaService.getEntitlements()
+    isSupabaseConfigured ? [] : sdaService.getEntitlements()
   );
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [progress, setProgress] = useState<Record<string, LessonProgress>>(() =>
-    sdaService.getProgress()
+    isSupabaseConfigured ? {} : sdaService.getProgress()
   );
   const [integrations, setIntegrations] = useState<IntegrationSetting[]>(DEFAULT_INTEGRATIONS);
   const [commLogs, setCommLogs] = useState<CommunicationLog[]>([]);
@@ -347,14 +368,18 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     { id: 'grp-3', slug: 'accountability', name: 'Accountability', description: 'Weekly 3-non-negotiable check-ins.', isPrivate: false },
     { id: 'grp-4', slug: 'gold-inner-circle', name: 'Gold Inner Circle', description: 'Private mastermind for Gold Tier members.', isPrivate: true },
   ]);
-  const [posts, setPosts] = useState<CommunityPost[]>(() => sdaService.getPosts());
+  const [posts, setPosts] = useState<CommunityPost[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getPosts()
+  );
   const [scheduledPosts, setScheduledPosts] = useState<ScheduledPostRecord[]>([]);
-  const [events, setEvents] = useState<LiveEvent[]>(() => sdaService.getEvents());
+  const [events, setEvents] = useState<LiveEvent[]>(() =>
+    isSupabaseConfigured ? [] : sdaService.getEvents()
+  );
   const [assignments, setAssignments] = useState<Record<string, AssignmentSubmission>>(() =>
-    sdaService.getAssignments()
+    isSupabaseConfigured ? {} : sdaService.getAssignments()
   );
   const [certificates, setCertificates] = useState<Certificate[]>(() =>
-    sdaService.getCertificates()
+    isSupabaseConfigured ? [] : sdaService.getCertificates()
   );
   const [themeVersions, setThemeVersions] = useState<ThemeVersionRecord[]>([]);
   const [externalApps, setExternalApps] = useState<ExternalAppRecord[]>([]);
@@ -494,7 +519,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       setCourses(mappedCourses);
     }
 
-    if (oRes.data && oRes.data.length > 0) {
+    if (oRes.data) {
       const mappedOffers: Offer[] = oRes.data.map((o) => ({
         id: o.id,
         slug: o.slug,
@@ -524,7 +549,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       setOffers(mappedOffers);
     }
 
-    if (cpRes.data && cpRes.data.length > 0) {
+    if (cpRes.data) {
       setCheckoutPages(
         cpRes.data.map((cp) => ({
           id: cp.id,
@@ -588,10 +613,14 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       );
     }
 
+    setCatalogReady(true);
+
     if (!uid) {
+      setUser(ANON_USER);
       setEntitlements([]);
       setOrders([]);
       setProgress({});
+      setCertificates([]);
       return;
     }
 
@@ -1001,7 +1030,10 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     supabase.auth.getSession().then(({ data }) => {
       const uid = data.session?.user?.id ?? null;
       setIsAuthenticated(Boolean(uid));
-      loadSupabaseData(uid).finally(() => setAuthReady(true));
+      loadSupabaseData(uid).finally(() => {
+        setCatalogReady(true);
+        setAuthReady(true);
+      });
     });
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
@@ -1018,6 +1050,11 @@ export function SdaProvider({ children }: { children: ReactNode }) {
       await supabase.auth.signOut();
     }
     setIsAuthenticated(false);
+    setUser(ANON_USER);
+    setEntitlements([]);
+    setOrders([]);
+    setProgress({});
+    setCertificates([]);
   };
 
   const updateProfile = async (fullName: string, phone: string) => {
@@ -3149,6 +3186,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     <SdaContext.Provider
       value={{
         authReady,
+        catalogReady,
         isAuthenticated,
         user,
         siteSettings,

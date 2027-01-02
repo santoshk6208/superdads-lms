@@ -14,6 +14,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { SdaHeader } from '../components/SdaHeader';
 import { useSda } from '../context/SdaContext';
+import {
+  resolveCheckoutPrefill,
+  resolveCountdownState,
+  resolvePublicCheckoutState,
+} from '../lib/checkoutAndIdentityRules';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { sdaService } from '../services/sdaService';
 import type { Order } from '../types/sda';
@@ -43,33 +48,47 @@ export function OfferCheckoutPage() {
   const { slug } = useParams<{ slug: string }>();
   const [searchParams] = useSearchParams();
   const {
+    authReady,
+    catalogReady,
+    isAuthenticated,
     user,
     siteSettings,
     courses,
     memberships,
     offers,
     coupons,
-    timers,
     checkoutPages,
     captureLead,
     createPendingOrder,
     confirmOrderAndGrantEntitlements,
   } = useSda();
 
-  const page = checkoutPages.find((p) => p.slug === slug) ?? checkoutPages[0];
-  const offer = offers.find((o) => o.id === page?.offerId);
-  const timer = timers.find((t) => t.id === page?.timerId);
+  const checkoutState = resolvePublicCheckoutState({
+    catalogReady,
+    slug,
+    checkoutPages,
+    offers,
+  });
+  const page = checkoutState.status === 'ready' ? checkoutState.page : undefined;
+  const offer = checkoutState.status === 'ready' ? checkoutState.offer : undefined;
 
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
     () =>
       offer?.paymentPlans.find((p) => p.isDefault)?.id ?? offer?.paymentPlans[0]?.id ?? ''
   );
 
-  // Step 1: Lead capture
+  // Step 1: Lead capture (empty for signed-out visitors; prefilled for signed-in users)
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [fullName, setFullName] = useState(user.fullName);
-  const [email, setEmail] = useState(user.email);
-  const [phone, setPhone] = useState(user.phone);
+  const [hasUserEdited, setHasUserEdited] = useState(false);
+  const [fullName, setFullName] = useState(() =>
+    authReady && isAuthenticated ? user.fullName : ''
+  );
+  const [email, setEmail] = useState(() =>
+    authReady && isAuthenticated ? user.email : ''
+  );
+  const [phone, setPhone] = useState(() =>
+    authReady && isAuthenticated ? user.phone : ''
+  );
   const [referredByCode] = useState(() => searchParams.get('ref')?.toUpperCase() ?? '');
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
@@ -87,13 +106,34 @@ export function OfferCheckoutPage() {
     amountPaise: number;
   } | null>(null);
 
-  // Evergreen countdown display (server-enforced at order creation)
-  const [secondsLeft, setSecondsLeft] = useState((timer?.evergreenHours ?? 48) * 3600);
+  // Sync personal fields when auth resolves (never overwrites user-edited input)
   useEffect(() => {
-    if (!timer) return;
-    const id = window.setInterval(() => setSecondsLeft((s) => Math.max(0, s - 1)), 1000);
+    const next = resolveCheckoutPrefill({
+      authReady,
+      isAuthenticated,
+      user,
+      currentDraft: { fullName, email, phone },
+      hasUserEdited,
+    });
+    if (!hasUserEdited) {
+      setFullName(next.fullName);
+      setEmail(next.email);
+      setPhone(next.phone);
+    }
+  }, [authReady, isAuthenticated, user, hasUserEdited]);
+
+  // Countdown tick only when saved offer enables showTimer with a valid future deadline
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const countdown = resolveCountdownState({
+    showTimer: page?.showTimer,
+    timerDeadline: page?.timerDeadline,
+    nowMs,
+  });
+  useEffect(() => {
+    if (!countdown.visible) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [timer]);
+  }, [countdown.visible]);
 
   useEffect(() => {
     if (!offer) return;
@@ -110,15 +150,50 @@ export function OfferCheckoutPage() {
     setLiveRzp(null);
   }, [page?.id]);
 
-  if (!page || !offer) {
+  if (checkoutState.status === 'loading') {
     return (
       <div className="min-h-screen bg-[#f5f5f7]">
         <SdaHeader sectionLabel="Checkout" />
-        <main className="mx-auto max-w-2xl px-4 py-20 text-center">
-          <h1 className="text-2xl font-semibold text-[#1d1d1f]">Checkout page not found</h1>
-          <Link to="/" className="mt-4 inline-block text-sm font-semibold text-blue-600">
-            Back to Dashboard
-          </Link>
+        <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6">
+          <div className="grid gap-8 lg:grid-cols-[1.25fr_1fr]" aria-busy="true" aria-label="Loading offer">
+            <div className="space-y-4 rounded-[26px] border border-[#e5e5ea] bg-white p-6">
+              <div className="h-44 w-full animate-pulse rounded-2xl bg-[#f5f5f7]" />
+              <div className="h-6 w-2/3 animate-pulse rounded-lg bg-[#f5f5f7]" />
+              <div className="h-4 w-full animate-pulse rounded-lg bg-[#f5f5f7]" />
+              <div className="h-4 w-4/5 animate-pulse rounded-lg bg-[#f5f5f7]" />
+            </div>
+            <div className="space-y-4 rounded-[26px] border border-[#e5e5ea] bg-white p-6">
+              <div className="h-5 w-1/2 animate-pulse rounded-lg bg-[#f5f5f7]" />
+              <div className="h-10 w-full animate-pulse rounded-xl bg-[#f5f5f7]" />
+              <div className="h-10 w-full animate-pulse rounded-xl bg-[#f5f5f7]" />
+              <div className="h-10 w-full animate-pulse rounded-xl bg-[#f5f5f7]" />
+              <div className="h-11 w-full animate-pulse rounded-full bg-[#f5f5f7]" />
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (checkoutState.status === 'unavailable' || !page || !offer) {
+    return (
+      <div className="min-h-screen bg-[#f5f5f7]">
+        <SdaHeader sectionLabel="Checkout" />
+        <main className="mx-auto max-w-xl px-4 py-20 text-center">
+          <div className="rounded-[26px] border border-[#e5e5ea] bg-white p-8">
+            <h1 className="text-xl font-semibold text-[#1d1d1f]">Offer Unavailable</h1>
+            <p className="mt-2 text-xs text-[#6e6e73]">
+              {checkoutState.status === 'unavailable'
+                ? checkoutState.reason
+                : 'This checkout link is not available.'}
+            </p>
+            <Link
+              to="/courses"
+              className="mt-5 inline-block rounded-full bg-[#1d1d1f] px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-800"
+            >
+              Browse Available Courses
+            </Link>
+          </div>
         </main>
       </div>
     );
@@ -478,14 +553,14 @@ export function OfferCheckoutPage() {
       <SdaHeader sectionLabel="Checkout & Order Summary" />
 
       <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-        {timer && timer.isActive && (
+        {countdown.visible && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#1d1d1f] px-5 py-3 text-xs text-white">
             <span className="inline-flex items-center gap-2 font-medium">
               <Clock className="h-4 w-4 text-amber-400" />
-              {timer.name} (Server-enforced at order creation)
+              Limited-Time Offer Ends In
             </span>
             <span className="font-mono text-sm font-semibold text-amber-300">
-              {formatTimer(secondsLeft)}
+              {formatTimer(countdown.secondsLeft)}
             </span>
           </div>
         )}
@@ -595,7 +670,10 @@ export function OfferCheckoutPage() {
                       type="text"
                       required
                       value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
+                      onChange={(e) => {
+                        setHasUserEdited(true);
+                        setFullName(e.target.value);
+                      }}
                       className="mt-1 w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-sm outline-none focus:border-blue-600"
                     />
                   </div>
@@ -608,7 +686,10 @@ export function OfferCheckoutPage() {
                       type="email"
                       required
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => {
+                        setHasUserEdited(true);
+                        setEmail(e.target.value);
+                      }}
                       className="mt-1 w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-sm outline-none focus:border-blue-600"
                     />
                   </div>
@@ -622,7 +703,10 @@ export function OfferCheckoutPage() {
                       required
                       placeholder="+919876543210"
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
+                      onChange={(e) => {
+                        setHasUserEdited(true);
+                        setPhone(e.target.value);
+                      }}
                       className="mt-1 w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2.5 text-sm outline-none focus:border-blue-600"
                     />
                   </div>
@@ -685,7 +769,7 @@ export function OfferCheckoutPage() {
                         ? 'Preparing Checkout...'
                         : finalAmountInr === 0
                           ? 'Claim Free Access'
-                          : `${page.ctaText || 'Continue to Razorpay'} — ₹${finalAmountInr.toLocaleString('en-IN')}`}
+                          : `${page.ctaText || 'Continue to Enrollment'} — ₹${finalAmountInr.toLocaleString('en-IN')}`}
                     </span>
                     <ArrowRight className="h-4 w-4" />
                   </button>

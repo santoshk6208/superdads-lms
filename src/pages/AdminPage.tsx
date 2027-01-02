@@ -47,6 +47,7 @@ type AdminTab =
 
 export function AdminPage() {
   const {
+    isAuthenticated,
     user,
     offers,
     contacts,
@@ -95,7 +96,7 @@ export function AdminPage() {
     String(s3Int?.config?.cloudfront_domain ?? '')
   );
 
-  if (user.role !== 'admin') {
+  if (!isAuthenticated || user.role !== 'admin') {
     return (
       <div className="min-h-screen bg-[#f5f5f7]">
         <SdaHeader sectionLabel="Admin Access Required" />

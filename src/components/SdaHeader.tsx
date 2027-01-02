@@ -7,11 +7,13 @@ import {
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useSda } from '../context/SdaContext';
+import { resolveHeaderIdentity } from '../lib/checkoutAndIdentityRules';
 
 export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
-  const { user, siteSettings } = useSda();
+  const { authReady, isAuthenticated, user, siteSettings } = useSda();
   const location = useLocation();
   const [moreOpen, setMoreOpen] = useState(false);
+  const identity = resolveHeaderIdentity({ authReady, isAuthenticated, user });
 
   const navItems =
     siteSettings.navLinks.length > 0
@@ -126,7 +128,7 @@ export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
         </nav>
 
         <div className="flex items-center gap-2.5">
-          {user.role === 'admin' && (
+          {identity.showAdminLink && (
             <Link
               to="/admin"
               className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
@@ -139,13 +141,24 @@ export function SdaHeader({ sectionLabel }: { sectionLabel?: string }) {
               <span>Admin</span>
             </Link>
           )}
-          <Link
-            to="/account"
-            title={user.fullName}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1d1d1f] text-xs font-semibold text-white"
-          >
-            {user.fullName.slice(0, 2).toUpperCase()}
-          </Link>
+          {identity.showAccountAvatar ? (
+            <Link
+              to="/account"
+              title={identity.displayName}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1d1d1f] text-xs font-semibold text-white"
+            >
+              {identity.initials}
+            </Link>
+          ) : (
+            identity.showSignInLink && (
+              <Link
+                to="/auth"
+                className="rounded-full border border-[#e5e5ea] px-3.5 py-1.5 text-xs font-semibold text-[#1d1d1f] transition hover:bg-[#f5f5f7]"
+              >
+                Sign In
+              </Link>
+            )
+          )}
         </div>
       </div>
     </header>
