@@ -21,6 +21,7 @@ import { Link } from 'react-router-dom';
 import { SdaHeader } from '../components/SdaHeader';
 import { BrandingPanel } from '../components/admin/BrandingPanel';
 import { CourseBuilderPanel } from '../components/admin/CourseBuilderPanel';
+import { CrmOperationsPanel } from '../components/admin/CrmOperationsPanel';
 import { OfferBuilderPanel } from '../components/admin/OfferBuilderPanel';
 import { TagMangoStudioPanel } from '../components/admin/TagMangoStudioPanel';
 import { useSda } from '../context/SdaContext';
@@ -43,24 +44,18 @@ type AdminTab =
 export function AdminPage() {
   const {
     user,
-    allProfiles,
     offers,
     contacts,
     orders,
     integrations,
     commLogs,
     refundOrderAndRevoke,
-    grantOrRevokeOfferAccess,
     saveIntegration,
     dispatchCommunication,
   } = useSda();
 
   const [tab, setTab] = useState<AdminTab>('offers');
   const [toast, setToast] = useState('');
-
-  // Grant Access
-  const [grantUserId, setGrantUserId] = useState('');
-  const [grantOfferId, setGrantOfferId] = useState(offers[0]?.id ?? '');
 
   // Integrations
   const rzpInt = integrations.find((i) => i.id === 'razorpay');
@@ -295,135 +290,34 @@ export function AdminPage() {
           {tab === 'courses' && <CourseBuilderPanel onNotify={notify} />}
 
           {tab === 'crm' && (
-            <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
-              <section className="space-y-4 rounded-2xl border border-[#e5e5ea] bg-white p-6">
-                <h2 className="text-sm font-semibold text-[#1d1d1f]">
-                  Contacts Database ({contacts.length}) &amp; Registered Users ({allProfiles.length})
+            <div className="space-y-6">
+              <CrmOperationsPanel onNotify={notify} />
+              <div className="max-w-xl space-y-3 rounded-2xl border border-[#e5e5ea] bg-white p-6">
+                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#1d1d1f]">
+                  <Webhook className="h-4 w-4 text-blue-600" /> Lovable CRM Webhook
                 </h2>
-                <div className="space-y-2.5">
-                  {contacts.map((c) => (
-                    <div
-                      key={c.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e5e5ea] p-3.5 text-xs"
-                    >
-                      <div>
-                        <p className="font-semibold text-[#1d1d1f]">{c.fullName}</p>
-                        <p className="text-[#6e6e73]">
-                          {c.email} · {c.phone} · /c/{c.sourceCheckoutSlug}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 font-semibold ${
-                            c.status === 'customer'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-blue-50 text-blue-700'
-                          }`}
-                        >
-                          {c.status}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await dispatchCommunication({
-                              channel: 'crm_webhook',
-                              recipient: c.email,
-                              subjectOrTemplate: 'manual_crm_sync',
-                              offerId: offers[0]?.id,
-                            });
-                            notify(`Synced ${c.email} to Lovable CRM.`);
-                          }}
-                          className="rounded-full border border-[#e5e5ea] px-3 py-1 font-semibold hover:bg-[#f5f5f7]"
-                        >
-                          Sync CRM
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section className="space-y-4">
-                <div className="space-y-3 rounded-2xl border border-[#e5e5ea] bg-white p-6">
-                  <h2 className="text-sm font-semibold text-[#1d1d1f]">
-                    Grant or Revoke Offer Access
-                  </h2>
-                  <select
-                    value={grantUserId}
-                    onChange={(e) => setGrantUserId(e.target.value)}
-                    className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
-                  >
-                    <option value="">Select Registered User...</option>
-                    {(allProfiles.length > 0 ? allProfiles : [user]).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.fullName} ({p.email})
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={grantOfferId}
-                    onChange={(e) => setGrantOfferId(e.target.value)}
-                    className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3 py-2 text-xs"
-                  >
-                    {offers.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        Offer: {o.name}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={!grantUserId}
-                      onClick={async () => {
-                        await grantOrRevokeOfferAccess(grantUserId, grantOfferId, 'grant');
-                        notify('Offer access granted.');
-                      }}
-                      className="flex-1 rounded-full bg-emerald-600 py-2 text-xs font-semibold text-white disabled:opacity-40"
-                    >
-                      Grant Access
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!grantUserId}
-                      onClick={async () => {
-                        await grantOrRevokeOfferAccess(grantUserId, grantOfferId, 'revoke');
-                        notify('Offer access revoked.');
-                      }}
-                      className="flex-1 rounded-full border border-red-200 bg-red-50 py-2 text-xs font-semibold text-red-700 disabled:opacity-40"
-                    >
-                      Revoke Access
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-3 rounded-2xl border border-[#e5e5ea] bg-white p-6">
-                  <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[#1d1d1f]">
-                    <Webhook className="h-4 w-4 text-blue-600" /> Lovable CRM Webhook
-                  </h2>
-                  <input
-                    type="url"
-                    placeholder="https://your-lovable-crm.com/api/webhook"
-                    value={crmWebhookUrl}
-                    onChange={(e) => setCrmWebhookUrl(e.target.value)}
-                    className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await saveIntegration('crm', Boolean(crmWebhookUrl), {
-                        webhook_url: crmWebhookUrl,
-                        sync_leads: true,
-                        sync_orders: true,
-                      });
-                      notify('CRM Webhook settings saved.');
-                    }}
-                    className="w-full rounded-full bg-[#1d1d1f] py-2 text-xs font-semibold text-white"
-                  >
-                    Save CRM Connection
-                  </button>
-                </div>
-              </section>
+                <input
+                  type="url"
+                  placeholder="https://your-lovable-crm.com/api/webhook"
+                  value={crmWebhookUrl}
+                  onChange={(e) => setCrmWebhookUrl(e.target.value)}
+                  className="w-full rounded-xl border border-[#e5e5ea] bg-[#f5f5f7] px-3.5 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await saveIntegration('crm', Boolean(crmWebhookUrl), {
+                      webhook_url: crmWebhookUrl,
+                      sync_leads: true,
+                      sync_orders: true,
+                    });
+                    notify('CRM Webhook settings saved.');
+                  }}
+                  className="w-full rounded-full bg-[#1d1d1f] py-2 text-xs font-semibold text-white"
+                >
+                  Save CRM Connection
+                </button>
+              </div>
             </div>
           )}
 

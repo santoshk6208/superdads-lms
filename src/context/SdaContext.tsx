@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { type StagedCsvPreview, type SuppressionRecord } from '../lib/crmImportRules';
 import { type SectionDripMode } from '../lib/dripResolver';
 import { resolveCourseAccess } from '../lib/entitlementResolver';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -179,7 +180,20 @@ interface SdaContextValue {
   deleteFlipbook: (flipbookId: string) => Promise<void>;
   saveCommunityResource: (input: Omit<CommunityResource, 'id'> & { id?: string }) => Promise<string>;
   deleteCommunityResource: (id: string) => Promise<void>;
-  grantOrRevokeOfferAccess: (targetUserId: string, offerId: string, action: 'grant' | 'revoke') => Promise<void>;
+  suppressions: SuppressionRecord[];
+  toggleSuppression: (
+    channel: 'email' | 'whatsapp',
+    identifier: string,
+    suppress: boolean,
+    reason?: string
+  ) => Promise<void>;
+  commitStagedCsvImport: (preview: StagedCsvPreview, offerId?: string) => Promise<void>;
+  grantOrRevokeOfferAccess: (
+    targetUserId: string,
+    offerId: string,
+    action: 'grant' | 'revoke',
+    expiresAt?: string
+  ) => Promise<void>;
   saveIntegration: (id: IntegrationSetting['id'], isEnabled: boolean, config: Record<string, unknown>) => Promise<void>;
   dispatchCommunication: (input: {
     channel: CommunicationLog['channel'];
@@ -246,6 +260,7 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     sdaService.getCheckoutPages()
   );
   const [contacts, setContacts] = useState<Contact[]>(() => sdaService.getContacts());
+  const [suppressions, setSuppressions] = useState<SuppressionRecord[]>([]);
   const [orders, setOrders] = useState<Order[]>(() => sdaService.getOrders());
   const [entitlements, setEntitlements] = useState<Entitlement[]>(() =>
     sdaService.getEntitlements()
@@ -596,13 +611,27 @@ export function SdaProvider({ children }: { children: ReactNode }) {
 
     // 3. If Admin: load all contacts, orders, profiles, integrations, and communication logs
     if (role === 'admin') {
-      const [allProf, allCont, allOrd, intRes, logRes] = await Promise.all([
+      const [allProf, allCont, allOrd, intRes, logRes, supRes] = await Promise.all([
         supabase.from('profiles').select('*').order('created_at', { ascending: false }),
         supabase.from('contacts').select('*').order('created_at', { ascending: false }),
         supabase.from('orders').select('*').order('created_at', { ascending: false }),
         supabase.from('integration_settings').select('*'),
         supabase.from('communication_logs').select('*').order('created_at', { ascending: false }).limit(50),
+        supabase.from('communication_suppressions').select('*').order('created_at', { ascending: false }),
       ]);
+
+      if (supRes.data) {
+        setSuppressions(
+          supRes.data.map((s) => ({
+            id: s.id,
+            channel: s.channel as 'email' | 'whatsapp',
+            identifier: s.identifier,
+            reason: s.reason,
+            source: s.source,
+            createdAt: s.created_at,
+          }))
+        );
+      }
 
       if (allProf.data) {
         setAllProfiles(
@@ -1646,14 +1675,131 @@ export function SdaProvider({ children }: { children: ReactNode }) {
     setCommunityResources((prev) => prev.filter((r) => r.id !== id));
   };
 
-  const grantOrRevokeOfferAccess = async (
-    targetUserId: string,
-    offerId: string,
-    action: 'grant' | 'revoke'
+  const toggleSuppression: SdaContextValue['toggleSuppression'] = async (
+    channel,
+    identifier,
+    suppress,
+    reason = 'admin_updated'
+  ) => {
+    const cleanId =
+      channel === 'email' ? identifier.trim().toLowerCase() : identifier.replace(/[^0-9]/g, '');
+    if (!cleanId) return;
+
+    if (isSupabaseConfigured && supabase) {
+      if (suppress) {
+        await supabase.from('communication_suppressions').upsert(
+          {
+            channel,
+            identifier: cleanId,
+            reason,
+            source: 'admin',
+          },
+          { onConflict: 'organization_id,channel,identifier' }
+        );
+      } else {
+        await supabase
+          .from('communication_suppressions')
+          .delete()
+          .eq('channel', channel)
+          .eq('identifier', cleanId);
+      }
+      await loadSupabaseData(user.id);
+      return;
+    }
+
+    if (suppress) {
+      setSuppressions((prev) => [
+        {
+          id: `sup-${Date.now()}`,
+          channel,
+          identifier: cleanId,
+          reason,
+          source: 'admin',
+          createdAt: new Date().toISOString(),
+        },
+        ...prev.filter((s) => !(s.channel === channel && s.identifier === cleanId)),
+      ]);
+    } else {
+      setSuppressions((prev) =>
+        prev.filter((s) => !(s.channel === channel && s.identifier === cleanId))
+      );
+    }
+  };
+
+  const commitStagedCsvImport: SdaContextValue['commitStagedCsvImport'] = async (
+    preview,
+    offerId
+  ) => {
+    const validRows = preview.rows.filter((r) => r.action !== 'error');
+    if (validRows.length === 0) return;
+
+    if (isSupabaseConfigured && supabase) {
+      for (const r of validRows) {
+        await supabase.from('contacts').upsert(
+          {
+            full_name: r.fullName,
+            email: r.email,
+            phone: r.phone,
+            source_checkout_slug: 'csv-import',
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'email' }
+        );
+      }
+
+      await supabase.from('import_batches').insert({
+        actor_user_id: user.id || null,
+        total_rows: preview.rows.length,
+        valid_rows: preview.validCount,
+        skipped_rows: preview.errorCount,
+        suppressed_preserved: preview.suppressedPreservedCount,
+        offer_id: offerId || null,
+      });
+
+      if (offerId) {
+        for (const r of validRows) {
+          const prof = allProfiles.find((p) => p.email.toLowerCase() === r.email.toLowerCase());
+          if (prof) {
+            await supabase.functions.invoke('admin-grant-access', {
+              body: { targetUserId: prof.id, offerId, action: 'grant', reason: 'csv_import' },
+            });
+          }
+        }
+      }
+
+      await loadSupabaseData(user.id);
+      return;
+    }
+
+    const nextContacts = [...contacts];
+    for (const r of validRows) {
+      const idx = nextContacts.findIndex((c) => c.email.toLowerCase() === r.email.toLowerCase());
+      if (idx >= 0) {
+        nextContacts[idx] = { ...nextContacts[idx], fullName: r.fullName, phone: r.phone };
+      } else {
+        nextContacts.unshift({
+          id: `cnt-${Date.now()}-${r.rowNumber}`,
+          fullName: r.fullName,
+          email: r.email,
+          phone: r.phone,
+          sourceCheckoutSlug: 'csv-import',
+          status: 'lead',
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+    setContacts(nextContacts);
+  };
+
+  const grantOrRevokeOfferAccess: SdaContextValue['grantOrRevokeOfferAccess'] = async (
+    targetUserId,
+    offerId,
+    action,
+    expiresAt
   ) => {
     if (isSupabaseConfigured && supabase) {
       await supabase.functions.invoke('admin-grant-access', {
-        body: { targetUserId, offerId, action },
+        body: { targetUserId, offerId, action, expiresAt: expiresAt || null },
       });
       await loadSupabaseData(user.id);
       return;
@@ -1965,7 +2111,31 @@ export function SdaProvider({ children }: { children: ReactNode }) {
   };
 
   const toggleMarketingUnsubscribe = () => {
-    setUser((prev) => ({ ...prev, unsubscribedFromMarketing: !prev.unsubscribedFromMarketing }));
+    const nextVal = !user.unsubscribedFromMarketing;
+    setUser((prev) => ({ ...prev, unsubscribedFromMarketing: nextVal }));
+    if (isSupabaseConfigured && supabase && user.email) {
+      if (nextVal) {
+        supabase
+          .from('communication_suppressions')
+          .upsert(
+            {
+              channel: 'email',
+              identifier: user.email.toLowerCase(),
+              reason: 'user_unsubscribed',
+              source: 'user_unsubscribe',
+            },
+            { onConflict: 'organization_id,channel,identifier' }
+          )
+          .then(() => {});
+      } else {
+        supabase
+          .from('communication_suppressions')
+          .delete()
+          .eq('channel', 'email')
+          .eq('identifier', user.email.toLowerCase())
+          .then(() => {});
+      }
+    }
   };
 
   return (
@@ -1985,6 +2155,9 @@ export function SdaProvider({ children }: { children: ReactNode }) {
         timers,
         checkoutPages,
         contacts,
+        suppressions,
+        toggleSuppression,
+        commitStagedCsvImport,
         orders,
         entitlements,
         enrollments,

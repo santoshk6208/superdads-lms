@@ -19,6 +19,40 @@ Deno.serve(async (req) => {
 
     const { channel, recipient, subjectOrTemplate, body, offerId, payload } = await req.json();
 
+    // Enforce channel suppression at dispatch time (CE-03)
+    if (channel === 'email_resend' || channel === 'whatsapp_wati') {
+      const supChannel = channel === 'email_resend' ? 'email' : 'whatsapp';
+      const cleanId =
+        supChannel === 'email'
+          ? String(recipient ?? '').toLowerCase().trim()
+          : String(recipient ?? '').replace(/[^0-9]/g, '');
+
+      const { data: suppressed } = await supabase.rpc('is_suppressed', {
+        p_channel: supChannel,
+        p_identifier: cleanId,
+      });
+
+      if (suppressed) {
+        await supabase.from('communication_logs').insert({
+          channel,
+          recipient,
+          subject_or_template: subjectOrTemplate,
+          offer_id: offerId ?? null,
+          status: 'failed',
+          provider_response: { suppressed: true, reason: 'Recipient unsubscribed / suppressed' },
+        });
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            suppressed: true,
+            status: 'failed',
+            error: 'Recipient is suppressed / unsubscribed for this channel.',
+          }),
+          { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
     const { data: settings } = await supabase
       .from('integration_settings')
       .select('*')
